@@ -289,7 +289,7 @@ struct EnginesAndPrefixesView: View {
                                     )
                                     CompactInfoRow(
                                         label: l10n.t("当前字体方案", "Font Setup"),
-                                        value: "\(l10n.t(pref.resolvedFontMode.labelZh, pref.resolvedFontMode.labelEn)) · \(l10n.t(pref.resolvedFontSmooth.labelZh, pref.resolvedFontSmooth.labelEn)) (\(pref.cjkFontsFiles.count) Noto + \(pref.customFonts.count) custom)",
+                                        value: "\(l10n.t(pref.resolvedFontMode.labelZh, pref.resolvedFontMode.labelEn)) · \(l10n.t(pref.resolvedFontSmooth.labelZh, pref.resolvedFontSmooth.labelEn)) (\(pref.cjkFontsFiles.count) CJK + \(pref.customFonts.count) custom)",
                                         valueColor: pref.resolvedFontMode == .reset ? .secondary : (pref.cjkFontsPresent ? .green : .orange)
                                     )
                                     CompactInfoRow(label: l10n.t("当前 DPI", "DPI"), value: "\(pref.dpi)")
@@ -531,10 +531,10 @@ struct EnginesAndPrefixesView: View {
                                     VStack(spacing: 8) {
                                         fontOptionCard(
                                             number: "①",
-                                            title: l10n.t("开源 Noto / 思源 CJK + 字体平滑（推荐）", "Open-Source Noto Sans CJK SC + Font Smoothing (Recommended)"),
+                                            title: l10n.t("开源 TrueType 中文字库 + 字体平滑（推荐）", "Open-Source TrueType CJK + Font Smoothing (Recommended)"),
                                             subtitle: l10n.t(
-                                                "自动缓存标准 NotoSansCJKsc-Regular/Bold.otf 并复制进容器 Fonts/，仅配置最小 FontLink 与 MS Shell Dlg 回退（零暴力 Replacements），同时清理旧版 macOS .ttc 软链。",
-                                                "Caches & copies NotoSansCJKsc-Regular/Bold.otf into Fonts/ with minimal FontLink & MS Shell Dlg fallback (zero Replacements) and removes legacy macOS .ttc symlinks."
+                                                "自动缓存标准开源静态 TrueType 字体 LXGWNeoXiHeiPlus.ttf 并复制进容器 Fonts/，注册 TrueType 字体表与最小 FontLink / MS Shell Dlg 回退（零暴力 Replacements），同时清理旧版 .otf 与 macOS .ttc 软链。",
+                                                "Caches & copies open-source static TrueType LXGWNeoXiHeiPlus.ttf into Fonts/ with TrueType registration, minimal FontLink & MS Shell Dlg fallback (zero Replacements), and removes legacy .otf and macOS .ttc symlinks."
                                             ),
                                             isActive: pref.resolvedFontMode == .noto
                                         ) {
