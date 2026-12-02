@@ -7,6 +7,80 @@ struct CLIResult: Sendable {
     let stderr: String
 }
 
+private final class EngineDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let destinationURL: URL
+    private let expectedTotalHint: Int64
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private var continuation: CheckedContinuation<Void, Error>?
+    private let lock = NSLock()
+    private var finished = false
+
+    init(
+        destinationURL: URL,
+        expectedTotalHint: Int64,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void,
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        self.destinationURL = destinationURL
+        self.expectedTotalHint = expectedTotalHint
+        self.onProgress = onProgress
+        self.continuation = continuation
+    }
+
+    private func complete(_ result: Result<Void, Error>) {
+        lock.lock()
+        guard !finished, let cont = continuation else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        continuation = nil
+        lock.unlock()
+        switch result {
+        case .success:
+            cont.resume()
+        case .failure(let err):
+            cont.resume(throwing: err)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedTotalHint
+        onProgress(totalBytesWritten, total)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            complete(.failure(NSError(domain: "Port86Download", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])))
+            return
+        }
+        let fm = FileManager.default
+        do {
+            if fm.fileExists(atPath: destinationURL.path) {
+                try fm.removeItem(at: destinationURL)
+            }
+            try fm.moveItem(at: location, to: destinationURL)
+            complete(.success(()))
+        } catch {
+            complete(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            complete(.failure(error))
+        } else {
+            complete(.failure(NSError(domain: "Port86Download", code: -1, userInfo: [NSLocalizedDescriptionKey: "Download incomplete"])))
+        }
+    }
+}
+
 @MainActor
 final class BackendService: ObservableObject {
     @Published var bottlesResponse: BottlesResponse?
@@ -24,15 +98,27 @@ final class BackendService: ObservableObject {
     @Published var gcenxReleases: [GcenxRelease] = []
     @Published var isFetchingReleases: Bool = false
     @Published var isDownloadingEngine: Bool = false
+    @Published var downloadProgress: Double = 0.0
+    @Published var downloadedBytes: Int64 = 0
+    @Published var expectedBytes: Int64 = 0
+    @Published var downloadPhase: String = ""
     @Published var downloadStatusText: String = ""
 
     @Published var consoleLog: String = ""
     @Published var liveLog: String = ""
     @Published var lastError: String?
     @Published var isBusy: Bool = false
+    @Published var prefixTaskStatus: String = ""
     @Published var isInstallingApp: Bool = false
     @Published var isGameRunning: Bool = false
     @Published var runningItemID: UUID?
+    @Published var lastLaunchedItem: LibraryItem?
+
+    @Published var detectedMissingVerbs: [MissingDllSuggestion] = []
+    @Published var detectedLocaleEmulatorHint: Bool = false
+
+    @Published var requestedTab: PatcherTab?
+    @Published var requestedEngineSection: EngineSection?
 
     @Published var cliScriptPath: String = ""
     @Published var resolvedRuntimePath: String = ""
@@ -64,6 +150,16 @@ final class BackendService: ObservableObject {
     init() {
         discoverPaths()
         self.prefixesDir = defaultPrefixesRoot.path
+    }
+
+    func navigateToEngines() {
+        requestedEngineSection = .engines
+        requestedTab = .engines
+    }
+
+    func navigateToPrefixes() {
+        requestedEngineSection = .prefixes
+        requestedTab = .engines
     }
 
     private func isValidRuntimeDir(_ path: String) -> Bool {
@@ -114,7 +210,6 @@ final class BackendService: ObservableObject {
         if bundleParent.path != fm.currentDirectoryPath {
             rootsToWalk.append(bundleParent)
         }
-        // Also support sibling GPTK_For_x86 when developing inside standalone Port86 repo.
         rootsToWalk.append(bundleParent.appendingPathComponent("../GPTK_For_x86").standardizedFileURL)
         rootsToWalk.append(URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("../GPTK_For_x86").standardizedFileURL)
 
@@ -142,6 +237,45 @@ final class BackendService: ObservableObject {
     func appendLiveLog(_ text: String) {
         if !text.isEmpty {
             liveLog += text
+            inspectLogChunk(text)
+        }
+    }
+
+    private func inspectLogChunk(_ text: String) {
+        if text.contains("LepCreateProcess") || text.localizedCaseInsensitiveContains("0xC0000142") {
+            detectedLocaleEmulatorHint = true
+        }
+        for line in text.components(separatedBy: .newlines) {
+            let low = line.lowercased()
+            guard low.contains("not found") || low.contains("import_dll") || low.contains("failed to load module") else {
+                continue
+            }
+            let candidates: [(pattern: String, verb: String, label: String)] = [
+                ("mfc140", "vcrun2022", "MFC / VC++ 2022"),
+                ("vcruntime140", "vcrun2022", "VC++ 2022 Runtime"),
+                ("msvcp140", "vcrun2022", "VC++ 2022 Runtime"),
+                ("concrt140", "vcrun2022", "VC++ 2022 Runtime"),
+                ("vcomp140", "vcrun2022", "VC++ 2022 OpenMP"),
+                ("mfc120", "vcrun2013", "VC++ 2013 Runtime"),
+                ("msvcr120", "vcrun2013", "VC++ 2013 Runtime"),
+                ("msvcp120", "vcrun2013", "VC++ 2013 Runtime"),
+                ("mfc100", "vcrun2010", "VC++ 2010 Runtime"),
+                ("msvcr100", "vcrun2010", "VC++ 2010 Runtime"),
+                ("d3dcompiler_47", "d3dcompiler_47", "D3DCompiler 47"),
+                ("d3dcompiler_43", "d3dcompiler_43", "D3DCompiler 43"),
+                ("d3dx9_", "d3dcompiler_43", "DirectX 9 Runtime"),
+                ("d3dx10_", "d3dcompiler_43", "DirectX 10 Runtime"),
+                ("d3dx11_", "d3dcompiler_43", "DirectX 11 Runtime"),
+                ("riched20", "riched20", "RichEdit 2.0"),
+                ("riched32", "riched20", "RichEdit 2.0"),
+                ("gdiplus", "gdiplus", "GDI+ Graphics"),
+                ("mscoree", "dotnet48", ".NET Framework 4.8"),
+            ]
+            for c in candidates where low.contains(c.pattern) {
+                if !detectedMissingVerbs.contains(where: { $0.verb == c.verb }) {
+                    detectedMissingVerbs.append(MissingDllSuggestion(dllName: c.pattern, verb: c.verb, reason: c.label))
+                }
+            }
         }
     }
 
@@ -204,6 +338,73 @@ final class BackendService: ObservableObject {
                 let outStr = String(data: outData, encoding: .utf8) ?? ""
                 let errStr = String(data: errData, encoding: .utf8) ?? ""
                 continuation.resume(returning: CLIResult(exitCode: proc.terminationStatus, stdout: outStr, stderr: errStr))
+            }
+        }
+    }
+
+    func runCLIStreaming(arguments: [String], extraEnv: [String: String] = [:]) async -> CLIResult {
+        guard !cliScriptPath.isEmpty else {
+            return CLIResult(exitCode: 127, stdout: "", stderr: "gptk-x86 helper script not found.")
+        }
+
+        let script = cliScriptPath
+        var env = buildCLIEnvironment()
+        for (k, v) in extraEnv { env[k] = v }
+
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                proc.arguments = [script] + arguments
+                proc.environment = env
+
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+
+                var outBuf = Data()
+                var errBuf = Data()
+                let lock = NSLock()
+
+                outPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let d = handle.availableData
+                    if d.isEmpty { handle.readabilityHandler = nil; return }
+                    lock.lock(); outBuf.append(d); lock.unlock()
+                }
+                errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                    let d = handle.availableData
+                    if d.isEmpty { handle.readabilityHandler = nil; return }
+                    lock.lock(); errBuf.append(d); lock.unlock()
+                    if let t = String(data: d, encoding: .utf8) {
+                        DispatchQueue.main.async {
+                            self?.appendConsole(t)
+                            let lastLine = t.components(separatedBy: .newlines).last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? ""
+                            if !lastLine.isEmpty {
+                                self?.prefixTaskStatus = lastLine
+                            }
+                        }
+                    }
+                }
+
+                do {
+                    try proc.run()
+                } catch {
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    continuation.resume(returning: CLIResult(exitCode: 1, stdout: "", stderr: error.localizedDescription))
+                    return
+                }
+
+                proc.waitUntilExit()
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
+
+                continuation.resume(returning: CLIResult(
+                    exitCode: proc.terminationStatus,
+                    stdout: String(data: outBuf, encoding: .utf8) ?? "",
+                    stderr: String(data: errBuf, encoding: .utf8) ?? ""
+                ))
             }
         }
     }
@@ -382,11 +583,17 @@ final class BackendService: ObservableObject {
             lastError = "Prefix name is required."
             return nil
         }
+        guard !wineRoot.isEmpty || !detectedWineEngines.isEmpty else {
+            lastError = "No standalone Wine engine installed. Download or import Gcenx Wine first."
+            return nil
+        }
+
         let safeFolder = cleanName.replacingOccurrences(of: "/", with: "_")
         let targetPath = defaultPrefixesRoot.appendingPathComponent(safeFolder).path
 
         isBusy = true
         lastError = nil
+        prefixTaskStatus = "Initializing Wine prefix & fonts..."
         var args = [
             "prefix", "init",
             "--prefix", targetPath,
@@ -400,8 +607,8 @@ final class BackendService: ObservableObject {
         if noWinetricks { args.append("--no-winetricks") }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
 
-        let res = await runCLI(arguments: args)
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(arguments: args)
+        prefixTaskStatus = ""
         if res.exitCode != 0 {
             lastError = res.stderr.isEmpty ? res.stdout : res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             isBusy = false
@@ -416,6 +623,7 @@ final class BackendService: ObservableObject {
     func applyCJKFonts(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, dpi: Int? = nil) async -> Bool {
         isBusy = true
         lastError = nil
+        prefixTaskStatus = "Injecting offline macOS CJK & Japanese fonts..."
         var args = ["prefix", "cjk-fonts", "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
@@ -426,6 +634,7 @@ final class BackendService: ObservableObject {
             }
         } else {
             isBusy = false
+            prefixTaskStatus = ""
             return false
         }
         if let dpi {
@@ -440,6 +649,7 @@ final class BackendService: ObservableObject {
         }
         await refreshPrefixes()
         isBusy = false
+        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
@@ -473,6 +683,7 @@ final class BackendService: ObservableObject {
     func runWinetricks(prefixPath: String, wineRoot: String?, preset: String?, verbs: [String], force: Bool = false) async -> Bool {
         isBusy = true
         lastError = nil
+        prefixTaskStatus = "Preparing winetricks..."
         var args = ["prefix", "winetricks", "--prefix", prefixPath, "--json"]
         if let wineRoot, !wineRoot.isEmpty {
             args += ["--wine", wineRoot]
@@ -488,15 +699,32 @@ final class BackendService: ObservableObject {
             args.append("--force")
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
+        let res = await runCLIStreaming(arguments: args)
         if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshPrefixes()
         isBusy = false
+        prefixTaskStatus = ""
         return res.exitCode == 0
+    }
+
+    func autoFixDetectedVerbs(for item: LibraryItem?) async {
+        let verbs = Array(Set(detectedMissingVerbs.map(\.verb))).sorted()
+        guard !verbs.isEmpty else { return }
+        let targetPrefix = item?.winePrefix.isEmpty == false ? item?.winePrefix : (selectedPrefixPath.isEmpty ? prefixes.first?.path : selectedPrefixPath)
+        guard let targetPrefix, !targetPrefix.isEmpty else {
+            lastError = "No standalone Wine prefix selected for winetricks auto-fix."
+            return
+        }
+        let wine = item?.wineRoot.isEmpty == false ? item?.wineRoot : nil
+        appendLiveLog("\n[Port86] Running winetricks auto-fix: \(verbs.joined(separator: ", "))\n")
+        let ok = await runWinetricks(prefixPath: targetPrefix, wineRoot: wine, preset: nil, verbs: verbs, force: false)
+        if ok {
+            detectedMissingVerbs.removeAll()
+            appendLiveLog("[Port86] Winetricks auto-fix completed.\n")
+        }
     }
 
     func linkGreenFolder(prefixPath: String?, crossoverBottle: String?, sourceURL: URL, customName: String? = nil) async -> LinkFolderResponse? {
@@ -604,7 +832,7 @@ final class BackendService: ObservableObject {
         cjkFonts: Bool,
         dpi: Int,
         preset: String,
-        useChineseLocale: Bool
+        locale: String
     ) async -> InstallAppResponse? {
         guard !cliScriptPath.isEmpty else {
             lastError = "gptk-x86 CLI script not found."
@@ -613,6 +841,9 @@ final class BackendService: ObservableObject {
 
         isInstallingApp = true
         lastError = nil
+        detectedMissingVerbs = []
+        detectedLocaleEmulatorHint = false
+
         var args = ["prefix", "install-app", "--installer", installerURL.path, "--backend", backend.rawValue]
         switch mode {
         case .crossoverBottle:
@@ -623,8 +854,8 @@ final class BackendService: ObservableObject {
             if cjkFonts { args.append("--cjk-fonts") }
             args += ["--dpi", "\(dpi)", "--preset", preset]
         }
-        if useChineseLocale {
-            args += ["--locale", "zh_CN.UTF-8"]
+        if !locale.isEmpty {
+            args += ["--locale", locale]
         }
 
         liveLog = "$ gptk-x86 " + args.joined(separator: " ") + "\n"
@@ -734,41 +965,92 @@ final class BackendService: ObservableObject {
         }
     }
 
+    private func downloadFileWithProgress(url: URL, to destURL: URL, expectedHint: Int64, useProxy: Bool) async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 1200
+        if useProxy {
+            cfg.connectionProxyDictionary = [
+                "HTTPEnable": 1,
+                "HTTPProxy": "127.0.0.1",
+                "HTTPPort": 7890,
+                "HTTPSEnable": 1,
+                "HTTPSProxy": "127.0.0.1",
+                "HTTPSPort": 7890,
+            ]
+        }
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            let delegate = EngineDownloadDelegate(
+                destinationURL: destURL,
+                expectedTotalHint: expectedHint,
+                onProgress: { [weak self] written, total in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.downloadedBytes = written
+                        self.expectedBytes = total
+                        self.downloadProgress = total > 0 ? min(1.0, max(0.0, Double(written) / Double(total))) : 0.0
+                        let pct = Int(self.downloadProgress * 100.0)
+                        let wStr = formatByteCount(UInt64(max(0, written)))
+                        let tStr = total > 0 ? formatByteCount(UInt64(total)) : "?"
+                        self.downloadStatusText = "\(pct)% · \(wStr) / \(tStr)"
+                    }
+                },
+                continuation: cont
+            )
+            let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+            let task = session.downloadTask(with: url)
+            task.resume()
+            session.finishTasksAndInvalidate()
+        }
+    }
+
     func downloadAndInstallGcenxAsset(_ asset: GcenxReleaseAsset, tagName: String) async -> Bool {
+        guard let url = URL(string: asset.browserDownloadUrl) else {
+            lastError = "Invalid download URL."
+            return false
+        }
+
         isDownloadingEngine = true
         lastError = nil
-        downloadStatusText = "Downloading \(asset.name)..."
+        downloadPhase = "downloading"
+        downloadProgress = 0.0
+        downloadedBytes = 0
+        expectedBytes = Int64(asset.size)
+        downloadStatusText = "0% · 0 B / \(formatByteCount(asset.size))"
         appendConsole("[engine] downloading \(asset.browserDownloadUrl)")
 
         let fm = FileManager.default
         let tmpArchive = fm.temporaryDirectory.appendingPathComponent("port86-\(UUID().uuidString)-\(asset.name)")
         defer { try? fm.removeItem(at: tmpArchive) }
 
-        var res = await runExecutableDirect(
-            path: "/usr/bin/curl",
-            arguments: ["-fL", "--retry", "2", "--max-time", "600", "-o", tmpArchive.path, asset.browserDownloadUrl]
-        )
-        if res.exitCode != 0 {
-            downloadStatusText = "Retrying via Clash proxy..."
-            res = await runExecutableDirect(
-                path: "/usr/bin/curl",
-                arguments: ["-fL", "--retry", "2", "--max-time", "600", "-x", "http://127.0.0.1:7890", "-o", tmpArchive.path, asset.browserDownloadUrl]
-            )
-        }
-        guard res.exitCode == 0 else {
-            lastError = "Download failed: \(res.stderr)"
-            isDownloadingEngine = false
-            downloadStatusText = ""
-            return false
+        do {
+            try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), useProxy: false)
+        } catch {
+            downloadStatusText = "Direct failed, retrying via Clash proxy (127.0.0.1:7890)..."
+            downloadedBytes = 0
+            downloadProgress = 0.0
+            do {
+                try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), useProxy: true)
+            } catch {
+                lastError = "Download failed: \(error.localizedDescription)"
+                isDownloadingEngine = false
+                downloadPhase = ""
+                downloadStatusText = ""
+                return false
+            }
         }
 
-        downloadStatusText = "Extracting \(asset.name)..."
+        downloadPhase = "extracting"
+        downloadProgress = 1.0
+        downloadStatusText = "Extracting & verifying \(asset.name)..."
         let safeTag = tagName.replacingOccurrences(of: "/", with: "_")
         let destDir = defaultEnginesRoot.appendingPathComponent(safeTag, isDirectory: true)
         try? fm.createDirectory(at: destDir, withIntermediateDirectories: true)
 
         let tarRes = await runExecutableDirect(path: "/usr/bin/tar", arguments: ["-xf", tmpArchive.path, "-C", destDir.path])
         isDownloadingEngine = false
+        downloadPhase = ""
         downloadStatusText = ""
         if tarRes.exitCode != 0 {
             lastError = "Extraction failed: \(tarRes.stderr)"
@@ -782,6 +1064,7 @@ final class BackendService: ObservableObject {
     func importLocalWineEngine(url: URL) async -> Bool {
         let fm = FileManager.default
         isDownloadingEngine = true
+        downloadPhase = "extracting"
         lastError = nil
         try? fm.createDirectory(at: defaultEnginesRoot, withIntermediateDirectories: true)
 
@@ -794,6 +1077,7 @@ final class BackendService: ObservableObject {
             } catch {
                 lastError = error.localizedDescription
                 isDownloadingEngine = false
+                downloadPhase = ""
                 return false
             }
         } else if low.hasSuffix(".tar.xz") || low.hasSuffix(".tar.gz") || low.hasSuffix(".tgz") || low.hasSuffix(".txz") {
@@ -805,16 +1089,19 @@ final class BackendService: ObservableObject {
             if res.exitCode != 0 {
                 lastError = "Extraction failed: \(res.stderr)"
                 isDownloadingEngine = false
+                downloadPhase = ""
                 downloadStatusText = ""
                 return false
             }
         } else {
             lastError = "Select a Wine *.app bundle or .tar.xz/.tar.gz archive."
             isDownloadingEngine = false
+            downloadPhase = ""
             return false
         }
 
         isDownloadingEngine = false
+        downloadPhase = ""
         downloadStatusText = ""
         await refreshBottles()
         await refreshDoctor()
@@ -1003,8 +1290,20 @@ final class BackendService: ObservableObject {
         if !cwd.isEmpty {
             args += ["--cwd", cwd]
         }
-        if item.useChineseLocale {
-            args += ["--locale", "zh_CN.UTF-8"]
+        let loc = item.locale.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !loc.isEmpty {
+            args += ["--locale", loc]
+        }
+        for key in item.dllOverrides.keys.sorted() {
+            if let mode = item.dllOverrides[key], !key.isEmpty {
+                args += ["--dll-override", "\(key)=\(mode)"]
+            }
+        }
+        if item.virtualDesktopEnabled {
+            let res = item.virtualDesktopResolution.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !res.isEmpty {
+                args += ["--virtual-desktop", res]
+            }
         }
         for key in item.customEnv.keys.sorted() {
             if let val = item.customEnv[key], !key.isEmpty {
@@ -1033,9 +1332,12 @@ final class BackendService: ObservableObject {
         guard let args = buildRunArguments(item: item, dryRun: false) else { return }
 
         lastError = nil
+        detectedMissingVerbs = []
+        detectedLocaleEmulatorHint = false
         liveLog = "$ gptk-x86 " + args.joined(separator: " ") + "\n"
         isGameRunning = true
         runningItemID = item.id
+        lastLaunchedItem = item
         store.markLaunched(id: item.id)
 
         let proc = Process()

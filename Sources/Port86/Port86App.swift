@@ -83,6 +83,12 @@ struct Port86App: App {
                 }))
                 await service.refreshAll(extraPrefixes: extra)
             }
+            .onChange(of: service.requestedTab) { _, nextTab in
+                if let nextTab {
+                    selectedTab = nextTab
+                    service.requestedTab = nil
+                }
+            }
         }
         .defaultSize(width: 1140, height: 760)
     }

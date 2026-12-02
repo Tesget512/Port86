@@ -22,6 +22,7 @@ struct LibraryView: View {
     @State private var filter: LibraryFilter = .all
     @State private var viewMode: LibraryViewMode = .grid
     @State private var showLiveLog = false
+    @State private var autoScrollLog = true
     @State private var isDropTargeted = false
 
     @State private var installerPresentation: URLWrapper?
@@ -32,6 +33,14 @@ struct LibraryView: View {
     private let gridColumns = [
         GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)
     ]
+
+    private var hasAnyEngineOrBottle: Bool {
+        !service.detectedWineEngines.isEmpty || !(service.bottlesResponse?.bottles.isEmpty ?? true)
+    }
+
+    private var needsDefaultPrefixGuide: Bool {
+        !service.detectedWineEngines.isEmpty && service.prefixes.isEmpty && (service.bottlesResponse?.bottles.isEmpty ?? true)
+    }
 
     private var filteredItems: [LibraryItem] {
         store.items.filter { item in
@@ -53,6 +62,10 @@ struct LibraryView: View {
         VStack(spacing: 0) {
             topToolbar
             Divider()
+            if !hasAnyEngineOrBottle || needsDefaultPrefixGuide {
+                onboardingBanner
+                Divider()
+            }
             filterBar
             Divider()
 
@@ -68,7 +81,7 @@ struct LibraryView: View {
             if showLiveLog {
                 Divider()
                 liveLogDrawer
-                    .frame(height: 175)
+                    .frame(height: 195)
             }
         }
         .onAppear {
@@ -88,6 +101,85 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $showBatchScan) {
             BatchScanSheet(service: service, store: store)
+        }
+    }
+
+    @ViewBuilder
+    private var onboardingBanner: some View {
+        if !hasAnyEngineOrBottle {
+            HStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l10n.t("尚未检测到可用的 Wine 引擎", "No Wine Engine Detected"))
+                        .font(.subheadline.bold())
+                    Text(l10n.t(
+                        "运行 Windows 软件前请先一键下载 Gcenx Wine 引擎（或安装 CrossOver）。",
+                        "Download a Gcenx Wine engine (or install CrossOver) before running Windows apps."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    service.navigateToEngines()
+                } label: {
+                    Label(l10n.t("前往下载 Gcenx Wine", "Get Gcenx Wine"), systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.orange.opacity(0.12))
+        } else if needsDefaultPrefixGuide {
+            HStack(spacing: 12) {
+                Image(systemName: "shippingbox.badge.plus")
+                    .foregroundStyle(.blue)
+                    .font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l10n.t("已检测到 Wine 引擎，尚未创建独立容器", "Wine Engine Ready — Create Your First Prefix"))
+                        .font(.subheadline.bold())
+                    Text(l10n.t(
+                        "点击右侧按钮一键创建带 macOS 中文字库与运行库的默认容器，即可直接拖入软件/游戏。",
+                        "Create a default Wine prefix with offline macOS CJK fonts & runtimes before adding apps."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if service.isBusy {
+                    ProgressView().controlSize(.small)
+                    if !service.prefixTaskStatus.isEmpty {
+                        Text(service.prefixTaskStatus)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Button {
+                    let firstWine = service.detectedWineEngines.first?.wineRoot ?? ""
+                    Task {
+                        _ = await service.createPrefix(
+                            name: "DefaultApps",
+                            wineRoot: firstWine,
+                            cjkFonts: true,
+                            dpi: 96,
+                            preset: "app",
+                            noWinetricks: false
+                        )
+                    }
+                } label: {
+                    Label(l10n.t("一键创建默认容器", "Create Default Prefix"), systemImage: "plus.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(service.isBusy)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.accentColor.opacity(0.10))
         }
     }
 
@@ -235,7 +327,7 @@ struct LibraryView: View {
                     description: Text(
                         store.items.isEmpty
                         ? l10n.t(
-                            "支持运行安装包并自动抓取快捷方式，或零拷贝符号链接任意免安装文件夹并智能递归查找主程序；创建容器时自动注入 macOS 中文字库消除方块乱码。",
+                            "支持运行安装包并自动抓取快捷方式，或零拷贝符号链接任意免安装文件夹并智能递归查找主程序；创建容器时自动注入 macOS 中日韩字库消除方块乱码。",
                             "Install .exe/.msi setups with automatic shortcut capture, or zero-copy symlink any portable folder with smart recursive .exe discovery and offline macOS CJK font setup."
                         )
                         : l10n.t("尝试更改筛选分类或搜索关键字。", "Try changing the category filter or search query.")
@@ -306,6 +398,16 @@ struct LibraryView: View {
         }
     }
 
+    private func localeShortBadge(_ code: String) -> String {
+        switch code {
+        case "zh_CN.UTF-8": return "简中"
+        case "ja_JP.UTF-8": return "日本語"
+        case "zh_TW.UTF-8": return "繁中"
+        case "en_US.UTF-8": return "EN"
+        default: return code
+        }
+    }
+
     private func gridCard(_ item: LibraryItem) -> some View {
         let isRunningThis = service.isGameRunning && service.runningItemID == item.id
         return VStack(alignment: .leading, spacing: 10) {
@@ -325,6 +427,9 @@ struct LibraryView: View {
                             text: item.graphicsBackend.title(l10n),
                             tint: item.graphicsBackend == .d3dmetal ? .orange : .secondary
                         )
+                        if !item.locale.isEmpty {
+                            BadgeChip(text: localeShortBadge(item.locale), tint: .blue)
+                        }
                     }
                     Text(containerLabel(item))
                         .font(.caption2)
@@ -370,7 +475,7 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help(l10n.t("编辑配置", "Edit Configuration"))
+                .help(l10n.t("编辑配置 (区域 / DLL覆写 / 虚拟桌面)", "Edit Settings (Locale / DLL Overrides / Virtual Desktop)"))
 
                 Button {
                     service.revealItemDirectory(item)
@@ -401,21 +506,56 @@ struct LibraryView: View {
                 .stroke(isRunningThis ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: 1)
         )
         .contextMenu {
-            Button(l10n.t("启动", "Launch")) {
-                showLiveLog = true
-                service.launchLibraryItem(item, store: store)
+            itemContextMenu(item)
+        }
+    }
+
+    @ViewBuilder
+    private func itemContextMenu(_ item: LibraryItem) -> some View {
+        Button(l10n.t("启动", "Launch")) {
+            showLiveLog = true
+            service.launchLibraryItem(item, store: store)
+        }
+        .disabled(service.isGameRunning)
+        Button(l10n.t("强制结束容器进程 (Kill Wineserver)", "Force Kill Wineserver")) {
+            Task { await service.forceStopLibraryItem(item) }
+        }
+        Menu(l10n.t("切换运行区域 (Locale)", "Switch Locale")) {
+            ForEach(AppLocaleOption.all) { opt in
+                Button((item.locale == opt.code ? "✓ " : "") + l10n.t(opt.labelZh, opt.labelEn)) {
+                    var updated = item
+                    updated.locale = opt.code
+                    store.update(updated)
+                }
             }
-            .disabled(service.isGameRunning)
-            Button(l10n.t("强制结束容器进程 (Kill Wineserver)", "Force Kill Wineserver")) {
-                Task { await service.forceStopLibraryItem(item) }
+        }
+        Menu(l10n.t("修复中文/日语方块乱码", "Fix CJK/JP Box Font Glitches")) {
+            Button(l10n.t("重新注入 macOS 系统字库（推荐）", "Re-inject macOS CJK & JP Fonts")) {
+                Task {
+                    if item.runnerMode == .crossoverBottle {
+                        _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle)
+                    } else {
+                        _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil)
+                    }
+                }
             }
-            Divider()
-            Button(l10n.t("编辑配置…", "Edit Settings…")) { editingItem = item }
-            Button(l10n.t("在 Finder 中打开目录", "Open Folder in Finder")) { service.revealItemDirectory(item) }
-            Divider()
-            Button(l10n.t("从库中移除", "Remove from Library"), role: .destructive) {
-                store.delete(id: item.id)
+            if item.runnerMode == .customWine && !item.winePrefix.isEmpty {
+                Button(l10n.t("Winetricks 兜底：安装 cjkfonts", "Winetricks Fallback: cjkfonts")) {
+                    showLiveLog = true
+                    Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
+                }
+                Button(l10n.t("Winetricks 兜底：安装 fakechinese", "Winetricks Fallback: fakechinese")) {
+                    showLiveLog = true
+                    Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["fakechinese"]) }
+                }
             }
+        }
+        Divider()
+        Button(l10n.t("编辑配置…", "Edit Settings…")) { editingItem = item }
+        Button(l10n.t("在 Finder 中打开目录", "Open Folder in Finder")) { service.revealItemDirectory(item) }
+        Divider()
+        Button(l10n.t("从库中移除", "Remove from Library"), role: .destructive) {
+            store.delete(id: item.id)
         }
     }
 
@@ -430,6 +570,9 @@ struct LibraryView: View {
                         .lineLimit(1)
                     BadgeChip(text: item.category.title(l10n), tint: item.category == .game ? .indigo : .teal)
                     BadgeChip(text: item.graphicsBackend.title(l10n), tint: item.graphicsBackend == .d3dmetal ? .orange : .secondary)
+                    if !item.locale.isEmpty {
+                        BadgeChip(text: localeShortBadge(item.locale), tint: .blue)
+                    }
                 }
                 Text("\(containerLabel(item)) · \(item.exePath)")
                     .font(.caption2.monospaced())
@@ -469,6 +612,9 @@ struct LibraryView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
+        .contextMenu {
+            itemContextMenu(item)
+        }
     }
 
     private var dropOverlay: some View {
@@ -501,6 +647,10 @@ struct LibraryView: View {
                         .foregroundStyle(.green)
                 }
                 Spacer()
+                Toggle(l10n.t("自动跟随", "Auto-Scroll"), isOn: $autoScrollLog)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .font(.caption)
                 if service.isGameRunning {
                     Button(l10n.t("强制终止", "Kill")) {
                         let running = store.items.first(where: { $0.id == service.runningItemID })
@@ -516,20 +666,76 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
-                Button(l10n.t("清空", "Clear")) { service.liveLog = "" }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
+                Button(l10n.t("清空", "Clear")) {
+                    service.liveLog = ""
+                    service.detectedMissingVerbs = []
+                    service.detectedLocaleEmulatorHint = false
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
             }
             .padding(.horizontal, 12)
             .padding(.top, 6)
 
-            ScrollView {
-                Text(service.liveLog.isEmpty ? l10n.t("暂无日志输出。", "No log output yet.") : service.liveLog)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .textSelection(.enabled)
+            if !service.detectedMissingVerbs.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "wrench.and.screwdriver.fill")
+                        .foregroundStyle(.orange)
+                    Text(l10n.t(
+                        "检测到缺失运行库：\(service.detectedMissingVerbs.map(\.dllName).joined(separator: ", ")) → 推荐安装 \(Array(Set(service.detectedMissingVerbs.map(\.verb))).sorted().joined(separator: ", "))",
+                        "Missing DLLs detected (\(service.detectedMissingVerbs.map(\.dllName).joined(separator: ", "))) → Recommended winetricks: \(Array(Set(service.detectedMissingVerbs.map(\.verb))).sorted().joined(separator: ", "))"
+                    ))
+                    .font(.caption)
+                    .lineLimit(2)
+                    Spacer()
+                    Button(l10n.t("一键用 Winetricks 自动补全", "Auto-Fix via Winetricks")) {
+                        Task { await service.autoFixDetectedVerbs(for: service.lastLaunchedItem) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                    .disabled(service.isBusy)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.orange.opacity(0.14))
+            }
+
+            if service.detectedLocaleEmulatorHint {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(.blue)
+                    Text(l10n.t(
+                        "检测到 Locale Emulator 进程注入失败 (LepCreateProcess 0xC0000142)：Wine 下不支持 LE 内核钩子，请直接选择原版游戏主程序并在「编辑配置」切换区域为 日语/简中。",
+                        "Locale Emulator hook failed (LepCreateProcess 0xC0000142): select the original game .exe directly and set Locale (ja_JP / zh_CN) in Edit Settings."
+                    ))
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.blue.opacity(0.12))
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(service.liveLog.isEmpty ? l10n.t("暂无日志输出。", "No log output yet.") : service.liveLog)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 4)
+                            .textSelection(.enabled)
+                        Color.clear
+                            .frame(height: 1)
+                            .id("liveLogBottom")
+                    }
+                }
+                .onChange(of: service.liveLog) { _, _ in
+                    if autoScrollLog {
+                        proxy.scrollTo("liveLogBottom", anchor: .bottom)
+                    }
+                }
             }
         }
         .background(Color(nsColor: .textBackgroundColor))

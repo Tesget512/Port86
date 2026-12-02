@@ -28,6 +28,34 @@ enum PatcherTab: String, CaseIterable, Identifiable {
     }
 }
 
+enum EngineSection: Int, CaseIterable, Identifiable {
+    case prefixes = 0
+    case engines = 1
+    case crossover = 2
+    var id: Int { rawValue }
+}
+
+struct AppLocaleOption: Identifiable, Hashable {
+    let code: String
+    let labelZh: String
+    let labelEn: String
+    var id: String { code }
+
+    static let all: [AppLocaleOption] = [
+        AppLocaleOption(code: "zh_CN.UTF-8", labelZh: "简体中文 (zh_CN.UTF-8)", labelEn: "Chinese Simplified (zh_CN.UTF-8)"),
+        AppLocaleOption(code: "ja_JP.UTF-8", labelZh: "日语 (ja_JP.UTF-8)", labelEn: "Japanese (ja_JP.UTF-8)"),
+        AppLocaleOption(code: "zh_TW.UTF-8", labelZh: "繁体中文 (zh_TW.UTF-8)", labelEn: "Chinese Traditional (zh_TW.UTF-8)"),
+        AppLocaleOption(code: "en_US.UTF-8", labelZh: "英语 (en_US.UTF-8)", labelEn: "English (en_US.UTF-8)"),
+    ]
+}
+
+struct MissingDllSuggestion: Identifiable, Equatable {
+    let dllName: String
+    let verb: String
+    let reason: String
+    var id: String { "\(dllName)->\(verb)" }
+}
+
 enum AppCategory: String, Codable, CaseIterable, Identifiable {
     case app
     case game
@@ -501,7 +529,10 @@ struct LibraryItem: Codable, Identifiable, Equatable {
     var wineRoot: String = ""
     var winePrefix: String = ""
     var graphicsBackend: GraphicsBackend = .d3dmetal
-    var useChineseLocale: Bool = true
+    var locale: String = "zh_CN.UTF-8"
+    var dllOverrides: [String: String] = [:]
+    var virtualDesktopEnabled: Bool = false
+    var virtualDesktopResolution: String = "1280x720"
     var customEnv: [String: String] = [:]
     var options: BottleOptions = BottleOptions()
     var noCache: Bool = false
@@ -509,6 +540,13 @@ struct LibraryItem: Codable, Identifiable, Equatable {
     var linkedSourceFolder: String? = nil
     var createdAt: Date = Date()
     var lastLaunchedAt: Date? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, category, exePath, workingDir, arguments, iconPath
+        case runnerMode, selectedBottle, wineRoot, winePrefix, graphicsBackend
+        case locale, useChineseLocale, dllOverrides, virtualDesktopEnabled, virtualDesktopResolution
+        case customEnv, options, noCache, profile, linkedSourceFolder, createdAt, lastLaunchedAt
+    }
 
     init(
         id: UUID = UUID(),
@@ -523,7 +561,10 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         wineRoot: String = "",
         winePrefix: String = "",
         graphicsBackend: GraphicsBackend = .d3dmetal,
-        useChineseLocale: Bool = true,
+        locale: String = "zh_CN.UTF-8",
+        dllOverrides: [String: String] = [:],
+        virtualDesktopEnabled: Bool = false,
+        virtualDesktopResolution: String = "1280x720",
         customEnv: [String: String] = [:],
         options: BottleOptions = BottleOptions(),
         noCache: Bool = false,
@@ -544,7 +585,10 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         self.wineRoot = wineRoot
         self.winePrefix = winePrefix
         self.graphicsBackend = graphicsBackend
-        self.useChineseLocale = useChineseLocale
+        self.locale = locale
+        self.dllOverrides = dllOverrides
+        self.virtualDesktopEnabled = virtualDesktopEnabled
+        self.virtualDesktopResolution = virtualDesktopResolution
         self.customEnv = customEnv
         self.options = options
         self.noCache = noCache
@@ -568,7 +612,15 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         wineRoot = try c.decodeIfPresent(String.self, forKey: .wineRoot) ?? ""
         winePrefix = try c.decodeIfPresent(String.self, forKey: .winePrefix) ?? ""
         graphicsBackend = try c.decodeIfPresent(GraphicsBackend.self, forKey: .graphicsBackend) ?? .d3dmetal
-        useChineseLocale = try c.decodeIfPresent(Bool.self, forKey: .useChineseLocale) ?? true
+        if let loc = try c.decodeIfPresent(String.self, forKey: .locale) {
+            locale = loc
+        } else {
+            let legacyZh = try c.decodeIfPresent(Bool.self, forKey: .useChineseLocale) ?? true
+            locale = legacyZh ? "zh_CN.UTF-8" : "en_US.UTF-8"
+        }
+        dllOverrides = try c.decodeIfPresent([String: String].self, forKey: .dllOverrides) ?? [:]
+        virtualDesktopEnabled = try c.decodeIfPresent(Bool.self, forKey: .virtualDesktopEnabled) ?? false
+        virtualDesktopResolution = try c.decodeIfPresent(String.self, forKey: .virtualDesktopResolution) ?? "1280x720"
         customEnv = try c.decodeIfPresent([String: String].self, forKey: .customEnv) ?? [:]
         options = try c.decodeIfPresent(BottleOptions.self, forKey: .options) ?? BottleOptions()
         noCache = try c.decodeIfPresent(Bool.self, forKey: .noCache) ?? false
@@ -576,6 +628,33 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         linkedSourceFolder = try c.decodeIfPresent(String.self, forKey: .linkedSourceFolder)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         lastLaunchedAt = try c.decodeIfPresent(Date.self, forKey: .lastLaunchedAt)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encode(category, forKey: .category)
+        try c.encode(exePath, forKey: .exePath)
+        try c.encode(workingDir, forKey: .workingDir)
+        try c.encode(arguments, forKey: .arguments)
+        try c.encode(iconPath, forKey: .iconPath)
+        try c.encode(runnerMode, forKey: .runnerMode)
+        try c.encode(selectedBottle, forKey: .selectedBottle)
+        try c.encode(wineRoot, forKey: .wineRoot)
+        try c.encode(winePrefix, forKey: .winePrefix)
+        try c.encode(graphicsBackend, forKey: .graphicsBackend)
+        try c.encode(locale, forKey: .locale)
+        try c.encode(dllOverrides, forKey: .dllOverrides)
+        try c.encode(virtualDesktopEnabled, forKey: .virtualDesktopEnabled)
+        try c.encode(virtualDesktopResolution, forKey: .virtualDesktopResolution)
+        try c.encode(customEnv, forKey: .customEnv)
+        try c.encode(options, forKey: .options)
+        try c.encode(noCache, forKey: .noCache)
+        try c.encode(profile, forKey: .profile)
+        try c.encodeIfPresent(linkedSourceFolder, forKey: .linkedSourceFolder)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(lastLaunchedAt, forKey: .lastLaunchedAt)
     }
 }
 

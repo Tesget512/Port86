@@ -19,14 +19,18 @@ struct InstallExecutableSheet: View {
     @State private var wineRoot: String = ""
     @State private var cjkFonts: Bool = true
     @State private var dpi: Int = 96
-    @State private var preset: String = "none"
+    @State private var preset: String = "app"
     @State private var category: AppCategory = .app
     @State private var backend: GraphicsBackend = .wineNative
-    @State private var useChineseLocale: Bool = true
+    @State private var localeCode: String = "zh_CN.UTF-8"
     @State private var customTitle: String = ""
     @State private var installResponse: InstallAppResponse?
     @State private var selectedShortcutIDs: Set<String> = []
     @State private var directMode: Bool = false
+
+    private var missingStandaloneWine: Bool {
+        mode == .customWine && service.detectedWineEngines.isEmpty
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +38,9 @@ struct InstallExecutableSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if missingStandaloneWine {
+                        noWineWarningBox
+                    }
                     fileSection
                     containerSection
                     optionsSection
@@ -49,7 +56,7 @@ struct InstallExecutableSheet: View {
             Divider()
             footer
         }
-        .frame(width: 660, height: 600)
+        .frame(width: 670, height: 630)
         .onAppear {
             if let initialURL {
                 exeURLString = initialURL.path
@@ -59,9 +66,11 @@ struct InstallExecutableSheet: View {
                     directMode = false
                     category = .app
                     backend = .wineNative
+                    preset = "app"
                 } else {
                     category = .game
                     backend = .d3dmetal
+                    preset = "game"
                 }
             }
             if selectedBottle.isEmpty {
@@ -92,6 +101,29 @@ struct InstallExecutableSheet: View {
         }
         .padding(14)
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var noWineWarningBox: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(l10n.t("未检测到独立 Wine 引擎", "No Standalone Wine Engine Installed"))
+                    .font(.subheadline.bold())
+                Text(l10n.t("请先下载安装 Gcenx Wine，或切换至 CrossOver 容器。", "Download Gcenx Wine first or switch to CrossOver Bottle mode."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(l10n.t("前往下载 Wine", "Get Gcenx Wine")) {
+                dismiss()
+                service.navigateToEngines()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.14)))
     }
 
     private var fileSection: some View {
@@ -165,7 +197,7 @@ struct InstallExecutableSheet: View {
                                 .textFieldStyle(.roundedBorder)
                         }
                         HStack(spacing: 12) {
-                            Toggle(l10n.t("注入 macOS 中文字库（防乱码）", "Offline macOS CJK Fonts"), isOn: $cjkFonts)
+                            Toggle(l10n.t("注入 macOS 中日韩字库（防方块乱码）", "Offline macOS CJK/JP Fonts"), isOn: $cjkFonts)
                                 .font(.caption)
                             Picker("DPI:", selection: $dpi) {
                                 Text("96 (100%)").tag(96)
@@ -176,9 +208,9 @@ struct InstallExecutableSheet: View {
                             .frame(width: 170)
                         }
                         Picker(l10n.t("运行库预设：", "Preset:"), selection: $preset) {
-                            Text(l10n.t("仅中文字库（离线秒完）", "CJK Fonts Only (Instant)")).tag("none")
                             Text(l10n.t("日常软件预设 (vcrun2022+riched20+gdiplus+corefonts)", "Daily App Preset")).tag("app")
-                            Text(l10n.t("3D 游戏预设 (vcrun2022+d3dcompiler_47)", "3D Game Preset")).tag("game")
+                            Text(l10n.t("3D 游戏预设 (vcrun2022+d3dcompiler_47+d3dcompiler_43)", "3D Game Preset")).tag("game")
+                            Text(l10n.t("仅中文字库（离线秒完，不运行 winetricks）", "CJK Fonts Only (Instant)")).tag("none")
                         }
                     } else {
                         Picker(l10n.t("已有容器：", "Existing Prefix:"), selection: $selectedPrefixPath) {
@@ -194,7 +226,7 @@ struct InstallExecutableSheet: View {
     }
 
     private var optionsSection: some View {
-        GroupBox(l10n.t("3. 分类与渲染后端", "3. Category & Graphics Backend")) {
+        GroupBox(l10n.t("3. 分类、区域与渲染后端", "3. Category, Locale & Graphics Backend")) {
             VStack(alignment: .leading, spacing: 8) {
                 if directMode {
                     HStack(spacing: 8) {
@@ -215,8 +247,11 @@ struct InstallExecutableSheet: View {
                     .pickerStyle(.segmented)
                     .frame(width: 280)
                 }
-                Toggle("LC_ALL=zh_CN.UTF-8", isOn: $useChineseLocale)
-                    .font(.caption)
+                Picker(l10n.t("区域设置 (Locale)：", "Locale:"), selection: $localeCode) {
+                    ForEach(AppLocaleOption.all) { opt in
+                        Text(l10n.t(opt.labelZh, opt.labelEn)).tag(opt.code)
+                    }
+                }
             }
             .padding(6)
         }
@@ -269,11 +304,12 @@ struct InstallExecutableSheet: View {
 
     private var footer: some View {
         HStack {
-            if service.isInstallingApp {
+            if service.isInstallingApp || service.isBusy {
                 ProgressView().controlSize(.small)
-                Text(l10n.t("正在初始化容器与运行安装器…", "Preparing container & running installer…"))
+                Text(service.prefixTaskStatus.isEmpty ? l10n.t("正在初始化容器与运行安装器…", "Preparing container & running installer…") : service.prefixTaskStatus)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer()
             if let resp = installResponse, !resp.discoveredApps.isEmpty {
@@ -287,13 +323,13 @@ struct InstallExecutableSheet: View {
                     Task { await addDirectExecutable() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!canExecute)
+                .disabled(!canExecute || service.isBusy)
             } else {
                 Button(l10n.t("运行安装程序并自动扫描", "Run Installer & Capture Shortcuts")) {
                     Task { await runInstallerFlow() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!canExecute || service.isInstallingApp)
+                .disabled(!canExecute || service.isInstallingApp || service.isBusy)
             }
         }
         .padding(14)
@@ -313,7 +349,7 @@ struct InstallExecutableSheet: View {
         guard !exeURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         switch mode {
         case .crossoverBottle: return !selectedBottle.isEmpty
-        case .customWine: return !effectivePrefixPath.isEmpty && (!wineRoot.isEmpty || !service.detectedWineEngines.isEmpty)
+        case .customWine: return !effectivePrefixPath.isEmpty && !service.detectedWineEngines.isEmpty
         }
     }
 
@@ -330,7 +366,7 @@ struct InstallExecutableSheet: View {
             cjkFonts: cjkFonts,
             dpi: dpi,
             preset: preset,
-            useChineseLocale: useChineseLocale
+            locale: localeCode
         )
         installResponse = res
         if let res {
@@ -341,16 +377,17 @@ struct InstallExecutableSheet: View {
     private func addDirectExecutable() async {
         var targetPrefix = effectivePrefixPath
         if mode == .customWine && createNewPrefix {
-            if let created = await service.createPrefix(
+            guard let created = await service.createPrefix(
                 name: newPrefixName,
                 wineRoot: wineRoot,
                 cjkFonts: cjkFonts,
                 dpi: dpi,
                 preset: preset,
                 noWinetricks: preset == "none"
-            ) {
-                targetPrefix = created.path
+            ) else {
+                return
             }
+            targetPrefix = created.path
         }
         let itemID = UUID()
         let exeURL = URL(fileURLWithPath: exeURLString)
@@ -372,7 +409,7 @@ struct InstallExecutableSheet: View {
             wineRoot: wineRoot,
             winePrefix: targetPrefix,
             graphicsBackend: backend,
-            useChineseLocale: useChineseLocale
+            locale: localeCode
         )
         store.add(item)
         dismiss()
@@ -401,7 +438,7 @@ struct InstallExecutableSheet: View {
                 wineRoot: wineRoot,
                 winePrefix: mode == .customWine ? resp.root : "",
                 graphicsBackend: backend,
-                useChineseLocale: useChineseLocale
+                locale: localeCode
             )
             store.add(item)
         }
@@ -425,12 +462,17 @@ struct ImportFolderSheet: View {
     @State private var createNewPrefix: Bool = false
     @State private var newPrefixName: String = "DefaultApps"
     @State private var wineRoot: String = ""
+    @State private var preset: String = "game"
     @State private var category: AppCategory = .game
     @State private var backend: GraphicsBackend = .d3dmetal
-    @State private var useChineseLocale: Bool = true
+    @State private var localeCode: String = "zh_CN.UTF-8"
     @State private var isScanning: Bool = false
     @State private var scanResult: LinkFolderResponse?
     @State private var selectedCandidateID: String = ""
+
+    private var missingStandaloneWine: Bool {
+        mode == .customWine && service.detectedWineEngines.isEmpty
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -447,6 +489,26 @@ struct ImportFolderSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if missingStandaloneWine {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("尚未安装独立 Wine 引擎", "No Standalone Wine Engine Installed")).font(.subheadline.bold())
+                                Text(l10n.t("需先下载 Gcenx Wine 引擎（或切换至 CrossOver），才可将文件夹软链进容器。", "Install Gcenx Wine first or switch to CrossOver Bottle mode."))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(l10n.t("前往下载 Wine", "Get Gcenx Wine")) {
+                                dismiss()
+                                service.navigateToEngines()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.14)))
+                    }
+
                     GroupBox(l10n.t("1. 选择绿色文件夹（零拷贝符号链接进容器）", "1. Select Portable Folder (Zero-Copy Symlink into Container)")) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
@@ -473,7 +535,7 @@ struct ImportFolderSheet: View {
                         .padding(6)
                     }
 
-                    GroupBox(l10n.t("2. 目标容器与启动配置", "2. Target Container & Runtime")) {
+                    GroupBox(l10n.t("2. 目标容器、区域与启动配置", "2. Target Container, Locale & Runtime")) {
                         VStack(alignment: .leading, spacing: 8) {
                             Picker("", selection: $mode) {
                                 ForEach(LaunchTargetMode.allCases) { m in Text(m.title(l10n)).tag(m) }
@@ -493,10 +555,18 @@ struct ImportFolderSheet: View {
                                         Text("\(eng.name) (v\(eng.version))").tag(eng.wineRoot)
                                     }
                                 }
-                                Toggle(l10n.t("新建独立容器（自动注入 macOS 中文字库）", "Create New Prefix (with Offline macOS CJK Fonts)"), isOn: $createNewPrefix)
+                                Toggle(l10n.t("新建独立容器（自动注入 macOS 中日韩字库）", "Create New Prefix (with Offline macOS CJK/JP Fonts)"), isOn: $createNewPrefix)
                                     .font(.caption)
                                 if createNewPrefix {
-                                    TextField("DefaultApps", text: $newPrefixName).textFieldStyle(.roundedBorder)
+                                    HStack(spacing: 8) {
+                                        TextField("DefaultApps", text: $newPrefixName).textFieldStyle(.roundedBorder)
+                                        Picker(l10n.t("运行库预设：", "Preset:"), selection: $preset) {
+                                            Text(l10n.t("仅字库（秒建）", "Fonts Only")).tag("none")
+                                            Text(l10n.t("日常软件预设", "App Preset")).tag("app")
+                                            Text(l10n.t("3D 游戏预设", "Game Preset")).tag("game")
+                                        }
+                                        .frame(width: 220)
+                                    }
                                 } else {
                                     Picker(l10n.t("目标容器：", "Prefix:"), selection: $selectedPrefixPath) {
                                         ForEach(service.prefixes) { p in Text(p.name).tag(p.path) }
@@ -517,8 +587,11 @@ struct ImportFolderSheet: View {
                                 .pickerStyle(.segmented)
                                 .frame(width: 280)
                             }
-                            Toggle("LC_ALL=zh_CN.UTF-8", isOn: $useChineseLocale)
-                                .font(.caption)
+                            Picker(l10n.t("区域设置 (Locale)：", "Locale:"), selection: $localeCode) {
+                                ForEach(AppLocaleOption.all) { opt in
+                                    Text(l10n.t(opt.labelZh, opt.labelEn)).tag(opt.code)
+                                }
+                            }
                         }
                         .padding(6)
                     }
@@ -532,7 +605,12 @@ struct ImportFolderSheet: View {
                                     Label(l10n.t("链接进容器并递归扫描 .exe", "Link Folder & Scan .exe"), systemImage: "link.badge.plus")
                                 }
                                 .disabled(isScanning || !canLink)
-                                if isScanning { ProgressView().controlSize(.small) }
+                                if isScanning || service.isBusy {
+                                    ProgressView().controlSize(.small)
+                                    if !service.prefixTaskStatus.isEmpty {
+                                        Text(service.prefixTaskStatus).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
                                 Spacer()
                             }
 
@@ -597,7 +675,7 @@ struct ImportFolderSheet: View {
             .padding(14)
             .background(Color(nsColor: .controlBackgroundColor))
         }
-        .frame(width: 660, height: 590)
+        .frame(width: 670, height: 630)
         .onAppear {
             if let initialFolder {
                 folderPath = initialFolder.path
@@ -620,7 +698,7 @@ struct ImportFolderSheet: View {
     private var canLink: Bool {
         guard !folderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if mode == .crossoverBottle { return !selectedBottle.isEmpty }
-        return !effectivePrefixPath.isEmpty
+        return !effectivePrefixPath.isEmpty && !service.detectedWineEngines.isEmpty
     }
 
     private var effectivePrefixPath: String {
@@ -638,13 +716,22 @@ struct ImportFolderSheet: View {
 
     private func performLinkAndScan() async {
         isScanning = true
+        defer { isScanning = false }
         var prefixTarget = effectivePrefixPath
         if mode == .customWine && createNewPrefix && !FileManager.default.fileExists(atPath: prefixTarget + "/system.reg") {
-            if let created = await service.createPrefix(name: newPrefixName, wineRoot: wineRoot, cjkFonts: true, dpi: 96, preset: "none", noWinetricks: true) {
-                prefixTarget = created.path
-                selectedPrefixPath = created.path
-                createNewPrefix = false
+            guard let created = await service.createPrefix(
+                name: newPrefixName,
+                wineRoot: wineRoot,
+                cjkFonts: true,
+                dpi: 96,
+                preset: preset,
+                noWinetricks: (preset == "none")
+            ) else {
+                return
             }
+            prefixTarget = created.path
+            selectedPrefixPath = created.path
+            createNewPrefix = false
         }
         let res = await service.linkGreenFolder(
             prefixPath: mode == .customWine ? prefixTarget : nil,
@@ -658,7 +745,6 @@ struct ImportFolderSheet: View {
         } else if let first = res?.candidates.first {
             selectedCandidateID = first.id
         }
-        isScanning = false
     }
 
     private func commitImport() async {
@@ -681,7 +767,7 @@ struct ImportFolderSheet: View {
             wineRoot: wineRoot,
             winePrefix: mode == .customWine ? effectivePrefixPath : "",
             graphicsBackend: backend,
-            useChineseLocale: useChineseLocale,
+            locale: localeCode,
             linkedSourceFolder: folderPath
         )
         store.add(item)
@@ -698,6 +784,8 @@ struct EditLibraryItemSheet: View {
     @State private var draft: LibraryItem
     @State private var newEnvKey: String = ""
     @State private var newEnvVal: String = ""
+    @State private var newDllName: String = ""
+    @State private var newDllMode: String = "n,b"
 
     init(service: BackendService, store: LibraryStore, item: LibraryItem) {
         self.service = service
@@ -774,7 +862,7 @@ struct EditLibraryItemSheet: View {
                         .padding(6)
                     }
 
-                    GroupBox(l10n.t("运行器与图形后端", "Runner & Graphics Backend")) {
+                    GroupBox(l10n.t("运行器、区域设置 (Locale) 与图形后端", "Runner, Locale & Graphics Backend")) {
                         VStack(alignment: .leading, spacing: 8) {
                             Picker("", selection: $draft.runnerMode) {
                                 ForEach(LaunchTargetMode.allCases) { m in Text(m.title(l10n)).tag(m) }
@@ -803,8 +891,90 @@ struct EditLibraryItemSheet: View {
                             }
                             .pickerStyle(.segmented)
 
-                            Toggle(l10n.t("启用中文区域设置 (LC_ALL=zh_CN.UTF-8)", "Chinese Locale (LC_ALL=zh_CN.UTF-8)"), isOn: $draft.useChineseLocale)
+                            Picker(l10n.t("快捷区域设置：", "Locale:"), selection: $draft.locale) {
+                                ForEach(AppLocaleOption.all) { opt in
+                                    Text(l10n.t(opt.labelZh, opt.labelEn)).tag(opt.code)
+                                }
+                            }
+
+                            Text(l10n.t(
+                                "提示：遇 Locale Emulator 补丁报错（LepCreateProcess 0xC0000142）时，请直接将可执行文件改回原版主程序，并在上方切换「日语 (ja_JP.UTF-8)」或「简体中文 (zh_CN.UTF-8)」。",
+                                "Tip: If a Windows Locale Emulator wrapper fails (LepCreateProcess 0xC0000142), point Executable directly to the original .exe and set Locale above."
+                            ))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox(l10n.t("DLL 覆写 (WINEDLLOVERRIDES — 汉化补丁 / Mod 注入)", "DLL Overrides (Patch / Mod Hooks)")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Text(l10n.t("快捷预设：", "Presets:")).font(.caption).foregroundStyle(.secondary)
+                                ForEach([("winmm", "n,b"), ("version", "n,b"), ("dinput8", "n,b"), ("dsound", "n,b")], id: \.0) { dll, mode in
+                                    Button("+ \(dll)=\(mode)") {
+                                        draft.dllOverrides[dll] = mode
+                                    }
+                                    .controlSize(.mini)
+                                }
+                            }
+
+                            ForEach(draft.dllOverrides.keys.sorted(), id: \.self) { dll in
+                                HStack {
+                                    Text("\(dll) = \(draft.dllOverrides[dll] ?? "")")
+                                        .font(.caption.monospaced())
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        draft.dllOverrides.removeValue(forKey: dll)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+
+                            HStack(spacing: 6) {
+                                TextField("dll name (e.g. winmm)", text: $newDllName)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 170)
+                                Picker("", selection: $newDllMode) {
+                                    Text("n,b (原生优先)").tag("n,b")
+                                    Text("b,n (内置优先)").tag("b,n")
+                                    Text("n (仅原生)").tag("n")
+                                    Text("b (仅内置)").tag("b")
+                                }
+                                .labelsHidden()
+                                .frame(width: 145)
+                                Button(l10n.t("添加覆写", "Add Override")) {
+                                    let raw = newDllName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let clean = raw.lowercased().hasSuffix(".dll") ? String(raw.dropLast(4)) : raw
+                                    guard !clean.isEmpty else { return }
+                                    draft.dllOverrides[clean] = newDllMode
+                                    newDllName = ""
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox(l10n.t("Wine 虚拟桌面（防全屏黑屏 / 窗口越界）", "Wine Virtual Desktop")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle(l10n.t("在独立虚拟桌面窗口内运行 (explorer /desktop)", "Run inside Wine Virtual Desktop"), isOn: $draft.virtualDesktopEnabled)
                                 .font(.caption)
+                            if draft.virtualDesktopEnabled {
+                                HStack(spacing: 8) {
+                                    Text(l10n.t("分辨率：", "Resolution:")).font(.caption)
+                                    TextField("1280x720", text: $draft.virtualDesktopResolution)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                        .frame(width: 120)
+                                    ForEach(["1280x720", "1600x900", "1920x1080"], id: \.self) { res in
+                                        Button(res) { draft.virtualDesktopResolution = res }
+                                            .controlSize(.mini)
+                                    }
+                                }
+                            }
                         }
                         .padding(6)
                     }
@@ -877,7 +1047,7 @@ struct EditLibraryItemSheet: View {
             .padding(14)
             .background(Color(nsColor: .controlBackgroundColor))
         }
-        .frame(width: 640, height: 610)
+        .frame(width: 660, height: 650)
     }
 }
 
