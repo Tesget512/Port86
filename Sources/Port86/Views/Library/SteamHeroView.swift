@@ -52,6 +52,7 @@ struct SteamHeroView: View {
 
             Picker("", selection: $service.steamMode) {
                 Text("In-process GPU").tag(SteamCEFMode.inProcessGPU)
+                Text("In-process Software").tag(SteamCEFMode.inProcessDisableGPU)
                 Text("GPU Compositing Off").tag(SteamCEFMode.disableGPUCompositing)
                 Text("Single Process").tag(SteamCEFMode.singleProcess)
             }

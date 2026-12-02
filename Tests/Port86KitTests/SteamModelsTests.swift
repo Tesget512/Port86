@@ -27,6 +27,8 @@ import Testing
     }
 
     @Test func steamCommandBuilderUsesManagedPrefixAndMode() {
+        #expect(SteamCEFMode.allCases.first == .inProcessDisableGPU)
+
         let command = SteamCommand.scanGames(
             prefix: "/tmp/Port86/Prefixes/Steam"
         ).arguments
@@ -43,5 +45,13 @@ import Testing
         ).arguments
         #expect(launch.contains("--dry-run"))
         #expect(launch.contains("disable-gpu-compositing"))
+
+        let combined = SteamCommand.launch(
+            prefix: "/tmp/Port86/Prefixes/Steam",
+            appid: nil,
+            mode: .inProcessDisableGPU,
+            dryRun: true
+        ).arguments
+        #expect(combined.contains("in-process-disable-gpu"))
     }
 }

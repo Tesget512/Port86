@@ -184,7 +184,7 @@ final class BackendService: ObservableObject {
 
     @Published var steamStatus: SteamStatus?
     @Published var steamScanResponse: SteamScanResponse?
-    @Published var steamMode: SteamCEFMode = .inProcessGPU
+    @Published var steamMode: SteamCEFMode = .inProcessDisableGPU
     @Published var isSteamBusy: Bool = false
 
     @Published var cliScriptPath: String = ""

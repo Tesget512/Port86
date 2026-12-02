@@ -1,6 +1,7 @@
 import Foundation
 
 public enum SteamCEFMode: String, CaseIterable, Codable, Sendable {
+    case inProcessDisableGPU = "in-process-disable-gpu"
     case inProcessGPU = "in-process-gpu"
     case disableGPUCompositing = "disable-gpu-compositing"
     case singleProcess = "single-process"
