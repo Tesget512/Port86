@@ -10,6 +10,8 @@ struct EnginesAndPrefixesView: View {
     @State private var showCreatePrefix = false
     @State private var showConsole = false
     @State private var selectedDPI: Int = 96
+    @State private var selectedFontMode: FontPolicyMode = .clean
+    @State private var showBuiltinFonts: Bool = false
     @State private var selectedVerbs: Set<String> = ["vcrun2022", "d3dcompiler_47"]
     @State private var confirmDeletePrefix = false
 
@@ -47,6 +49,11 @@ struct EnginesAndPrefixesView: View {
                 section = req
                 service.requestedEngineSection = nil
             }
+            if let p = selectedPrefix {
+                selectedDPI = p.dpi
+                selectedFontMode = p.resolvedFontMode
+                Task { await service.refreshPrefixFonts(prefixPath: p.path) }
+            }
         }
         .onChange(of: service.requestedEngineSection) { _, req in
             if let req {
@@ -74,6 +81,10 @@ struct EnginesAndPrefixesView: View {
         .onChange(of: service.selectedPrefixPath) { _, _ in
             if let p = selectedPrefix {
                 selectedDPI = p.dpi
+                selectedFontMode = p.resolvedFontMode
+                Task { await service.refreshPrefixFonts(prefixPath: p.path) }
+            } else {
+                service.selectedPrefixFonts = []
             }
         }
     }
@@ -144,6 +155,8 @@ struct EnginesAndPrefixesView: View {
                                     Button {
                                         service.selectedPrefixPath = pref.path
                                         selectedDPI = pref.dpi
+                                        selectedFontMode = pref.resolvedFontMode
+                                        Task { await service.refreshPrefixFonts(prefixPath: pref.path) }
                                     } label: {
                                         HStack(spacing: 8) {
                                             Image(systemName: pref.initialized ? "checkmark.circle.fill" : "shippingbox")
@@ -153,7 +166,7 @@ struct EnginesAndPrefixesView: View {
                                                     .font(.subheadline.weight(.semibold))
                                                     .foregroundStyle(.primary)
                                                     .lineLimit(1)
-                                                Text("\(pref.cjkFontsPresent ? "CJK ✓" : "CJK ✗") · DPI \(pref.dpi)")
+                                                Text("\(l10n.t(pref.resolvedFontMode.shortZh, pref.resolvedFontMode.shortEn)) · DPI \(pref.dpi)")
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
                                             }
@@ -186,11 +199,9 @@ struct EnginesAndPrefixesView: View {
                                         monospaced: true
                                     )
                                     CompactInfoRow(
-                                        label: l10n.t("macOS 中日韩字库", "CJK/JP Fonts"),
-                                        value: pref.cjkFontsPresent
-                                            ? l10n.t("已注入 (\(pref.cjkFontsFiles.joined(separator: ", ")))", "Configured (\(pref.cjkFontsFiles.joined(separator: ", ")))")
-                                            : l10n.t("未注入（对话框中文/日语可能显示方块）", "Not configured"),
-                                        valueColor: pref.cjkFontsPresent ? .green : .orange
+                                        label: l10n.t("当前字体策略", "Font Policy"),
+                                        value: "\(l10n.t(pref.resolvedFontMode.labelZh, pref.resolvedFontMode.labelEn)) (\(pref.cjkFontsPresent ? "\(pref.cjkFontsFiles.count) macOS + \(pref.customFonts.count) custom" : "\(pref.customFonts.count) custom"))",
+                                        valueColor: pref.resolvedFontMode == .reset ? .secondary : (pref.cjkFontsPresent ? .green : .orange)
                                     )
                                     CompactInfoRow(label: l10n.t("当前 DPI", "DPI"), value: "\(pref.dpi)")
 
@@ -232,31 +243,43 @@ struct EnginesAndPrefixesView: View {
                                 .padding(6)
                             }
 
-                            GroupBox(l10n.t("中文字库、日文字库与 DPI 缩放（消除 □□ 方块）", "CJK / Japanese Fonts & DPI Scaling")) {
+                            GroupBox(l10n.t("字体策略、自定义字体与 DPI 缩放", "Font Policy, Custom Fonts & DPI Scaling")) {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack(spacing: 8) {
+                                        Picker(l10n.t("字体策略：", "Policy:"), selection: $selectedFontMode) {
+                                            ForEach(FontPolicyMode.allCases) { m in
+                                                Text(l10n.t(m.labelZh, m.labelEn)).tag(m)
+                                            }
+                                        }
+                                        .frame(maxWidth: 360)
+
                                         Button {
                                             showConsole = true
-                                            Task { _ = await service.applyCJKFonts(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, dpi: selectedDPI) }
+                                            Task {
+                                                _ = await service.applyCJKFonts(
+                                                    prefixPath: pref.path,
+                                                    wineRoot: pref.wineRoot,
+                                                    crossoverBottle: nil,
+                                                    mode: selectedFontMode.rawValue,
+                                                    dpi: selectedDPI
+                                                )
+                                            }
                                         } label: {
-                                            Label(l10n.t("注入 macOS 中日韩字库", "Inject macOS CJK/JP Fonts"), systemImage: "character.textbox")
+                                            Label(l10n.t("应用字体策略", "Apply Policy"), systemImage: "character.textbox")
                                         }
                                         .buttonStyle(.borderedProminent)
                                         .disabled(service.isBusy)
 
-                                        Button("Winetricks cjkfonts") {
-                                            showConsole = true
-                                            Task { _ = await service.runWinetricks(prefixPath: pref.path, wineRoot: pref.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
-                                        }
-                                        .disabled(service.isBusy)
-
-                                        Button("fakechinese") {
-                                            showConsole = true
-                                            Task { _ = await service.runWinetricks(prefixPath: pref.path, wineRoot: pref.wineRoot, preset: nil, verbs: ["fakechinese"]) }
-                                        }
-                                        .disabled(service.isBusy)
+                                        BadgeChip(
+                                            text: l10n.t(pref.resolvedFontMode.shortZh, pref.resolvedFontMode.shortEn),
+                                            tint: pref.resolvedFontMode == .reset ? .secondary : .green
+                                        )
                                     }
                                     .controlSize(.small)
+
+                                    Text(l10n.t(selectedFontMode.hintZh, selectedFontMode.hintEn))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
 
                                     HStack(spacing: 8) {
                                         Picker("DPI:", selection: $selectedDPI) {
@@ -272,15 +295,89 @@ struct EnginesAndPrefixesView: View {
                                             Task { _ = await service.applyDPI(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, dpi: selectedDPI) }
                                         }
                                         .disabled(service.isBusy)
+
+                                        Spacer()
+
+                                        Button("Winetricks cjkfonts") {
+                                            showConsole = true
+                                            Task { _ = await service.runWinetricks(prefixPath: pref.path, wineRoot: pref.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
+                                        }
+                                        .disabled(service.isBusy)
+
+                                        Button("fakechinese") {
+                                            showConsole = true
+                                            Task { _ = await service.runWinetricks(prefixPath: pref.path, wineRoot: pref.wineRoot, preset: nil, verbs: ["fakechinese"]) }
+                                        }
+                                        .disabled(service.isBusy)
                                     }
                                     .controlSize(.small)
 
-                                    Text(l10n.t(
-                                        "自动将系统 PingFang SC / Hiragino Sans GB W3 / Hiragino Sans W3 / Songti SC / Arial Unicode MS 软链至 Fonts/ 并写入 MS Shell Dlg、MS Shell Dlg 2、System、Fixedsys、SimSun、微软雅黑、MS Gothic、Meiryo 等真实族名映射；如老软件仍缺字可使用右侧 Winetricks cjkfonts / fakechinese 兜底。",
-                                        "Links macOS CJK & Japanese TrueType-verified families into Fonts/ for MS Shell Dlg/2, System, Fixedsys, SimSun, YaHei, MS Gothic, and Meiryo, with Winetricks cjkfonts/fakechinese fallbacks."
-                                    ))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    Divider()
+
+                                    HStack(spacing: 8) {
+                                        Text(l10n.t("自定义字体（Fonts/ 自由注册，无强制劫持）：", "Custom Fonts (Fonts/, no forced override):"))
+                                            .font(.caption.bold())
+                                        Spacer()
+                                        Toggle(l10n.t("显示系统软链字体", "Show System Links"), isOn: $showBuiltinFonts)
+                                            .toggleStyle(.checkbox)
+                                            .font(.caption2)
+                                        Button {
+                                            importCustomFontsPrompt(for: pref)
+                                        } label: {
+                                            Label(l10n.t("导入自定义字体 (.ttf/.otf/.ttc)", "Import Custom Fonts"), systemImage: "plus.circle")
+                                        }
+                                        .disabled(service.isBusy)
+                                        Button(l10n.t("打开 Fonts 目录", "Open Fonts")) {
+                                            service.revealInFinder(path: pref.path + "/drive_c/windows/Fonts")
+                                        }
+                                    }
+                                    .controlSize(.small)
+
+                                    let visibleFonts = service.selectedPrefixFonts.filter { showBuiltinFonts || $0.custom }
+                                    if visibleFonts.isEmpty {
+                                        Text(l10n.t(
+                                            "尚未导入自定义字体。可将汉化组或视觉小说推荐字体（如黑体/思源黑体/微软雅黑 .ttf/.otf/.ttc）直接导入容器，无需修改注册表劫持即可被游戏自由调用。",
+                                            "No custom fonts imported yet. Import .ttf/.otf/.ttc files for visual novels or apps without registry replacement hijacking."
+                                        ))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    } else {
+                                        VStack(spacing: 4) {
+                                            ForEach(visibleFonts) { font in
+                                                HStack(spacing: 8) {
+                                                    Image(systemName: font.custom ? "doc.text.fill" : "link")
+                                                        .font(.caption)
+                                                        .foregroundStyle(font.custom ? Color.accentColor : Color.secondary)
+                                                    Text(font.filename)
+                                                        .font(.caption.monospaced())
+                                                        .lineLimit(1)
+                                                    if !font.families.isEmpty {
+                                                        Text("(\(font.families.joined(separator: ", ")))")
+                                                            .font(.caption2)
+                                                            .foregroundStyle(.secondary)
+                                                            .lineLimit(1)
+                                                    }
+                                                    Spacer()
+                                                    BadgeChip(
+                                                        text: font.custom ? l10n.t("自定义", "Custom") : l10n.t("系统软链", "System"),
+                                                        tint: font.custom ? .blue : .secondary
+                                                    )
+                                                    Button {
+                                                        Task { _ = await service.removeCustomFont(prefixPath: pref.path, filename: font.filename) }
+                                                    } label: {
+                                                        Image(systemName: "trash")
+                                                            .foregroundStyle(.red)
+                                                    }
+                                                    .buttonStyle(.borderless)
+                                                    .help(l10n.t("从容器 Fonts/ 删除", "Remove from Fonts/"))
+                                                    .disabled(service.isBusy)
+                                                }
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
+                                            }
+                                        }
+                                    }
                                 }
                                 .padding(6)
                             }
@@ -489,6 +586,22 @@ struct EnginesAndPrefixesView: View {
         }
     }
 
+    private func importCustomFontsPrompt(for pref: PrefixSummary) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [
+            UTType(filenameExtension: "ttf") ?? .data,
+            UTType(filenameExtension: "otf") ?? .data,
+            UTType(filenameExtension: "ttc") ?? .data,
+        ]
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            showConsole = true
+            Task { _ = await service.addCustomFonts(prefixPath: pref.path, urls: panel.urls) }
+        }
+    }
+
     private func importLocalEnginePrompt() {
         let p = NSOpenPanel()
         p.canChooseFiles = true
@@ -508,6 +621,7 @@ struct CreatePrefixSheet: View {
     @State private var name: String = "DailyApps"
     @State private var wineRoot: String = ""
     @State private var cjkFonts: Bool = true
+    @State private var fontMode: FontPolicyMode = .clean
     @State private var dpi: Int = 96
     @State private var preset: String = "app"
 
@@ -536,6 +650,14 @@ struct CreatePrefixSheet: View {
             }
 
             Toggle(l10n.t("自动注入 macOS 中日韩字库（推荐，零网络依赖）", "Inject macOS CJK/JP Fonts (Offline, Recommended)"), isOn: $cjkFonts)
+
+            if cjkFonts {
+                Picker(l10n.t("字体策略：", "Font Policy:"), selection: $fontMode) {
+                    ForEach(FontPolicyMode.allCases.filter { $0 != .reset }) { mode in
+                        Text(l10n.t(mode.labelZh, mode.labelEn)).tag(mode)
+                    }
+                }
+            }
 
             Picker("DPI:", selection: $dpi) {
                 Text("96 (100%)").tag(96)
@@ -570,6 +692,7 @@ struct CreatePrefixSheet: View {
                             name: name,
                             wineRoot: wineRoot,
                             cjkFonts: cjkFonts,
+                            fontMode: fontMode.rawValue,
                             dpi: dpi,
                             preset: preset,
                             noWinetricks: preset == "none"

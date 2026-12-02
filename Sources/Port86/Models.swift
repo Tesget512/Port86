@@ -658,6 +658,77 @@ struct LibraryItem: Codable, Identifiable, Equatable {
     }
 }
 
+enum FontPolicyMode: String, Codable, CaseIterable, Identifiable {
+    case clean = "clean"
+    case scCompat = "sc-compat"
+    case jpNative = "jp-native"
+    case reset = "reset"
+
+    var id: String { rawValue }
+
+    var labelZh: String {
+        switch self {
+        case .clean: return "纯净推荐（视觉小说/自定义字体友好）"
+        case .scCompat: return "简中汉化兼容（宋体/楷体/黑体分映射）"
+        case .jpNative: return "日文原版（Hiragino 日文字形优先）"
+        case .reset: return "清空恢复纯净（撤销强制替换）"
+        }
+    }
+
+    var labelEn: String {
+        switch self {
+        case .clean: return "Clean (Visual Novel & Custom Fonts Friendly)"
+        case .scCompat: return "SC-Compat (Separate Song/Kai/Hei, JP -> SC)"
+        case .jpNative: return "JP-Native (Hiragino W3 Primary)"
+        case .reset: return "Reset (Clear Forced Substitutions)"
+        }
+    }
+
+    var shortZh: String {
+        switch self {
+        case .clean: return "纯净 Clean"
+        case .scCompat: return "简中兼容"
+        case .jpNative: return "日文原版"
+        case .reset: return "已清空"
+        }
+    }
+
+    var shortEn: String {
+        switch self {
+        case .clean: return "Clean"
+        case .scCompat: return "SC-Compat"
+        case .jpNative: return "JP-Native"
+        case .reset: return "Reset"
+        }
+    }
+
+    var hintZh: String {
+        switch self {
+        case .clean:
+            return "仅软链 macOS 字体至 Fonts/ 并写简中优先 FontLink 缺字回退；不写 Wine\\Fonts\\Replacements，完美保留视觉小说自带/自定义字体。"
+        case .scCompat:
+            return "面向汉化视觉小说或国产老软件：将 MS Gothic/Meiryo 与微软雅黑映射到 PingFang SC，SimSun->Songti SC，KaiTi->Kaiti SC，绝不误用日语字形。"
+        case .jpNative:
+            return "面向日文原版游戏：将 MS Gothic/Meiryo/Yu Gothic 映射至日文字体 Hiragino Sans W3，FontLink 切换为日文优先。"
+        case .reset:
+            return "清除 Software\\Wine\\Fonts\\Replacements 与 FontSubstitutes 强制映射，恢复 Wine 原生字体选择行为。"
+        }
+    }
+
+    var hintEn: String {
+        switch self {
+        case .clean:
+            return "Symlinks macOS fonts into Fonts/ with SC-first FontLink fallback; clears Wine Replacements so custom/game fonts stay untouched."
+        case .scCompat:
+            return "Maps MS Gothic/Meiryo/YaHei to PingFang SC, SimSun to Songti SC, and KaiTi to Kaiti SC without Japanese glyph bleed."
+        case .jpNative:
+            return "Maps MS Gothic/Meiryo/Yu Gothic to Hiragino Sans W3 with JP-first FontLink fallback."
+        case .reset:
+            return "Deletes Wine Replacements and managed FontSubstitutes keys to restore vanilla Wine font selection."
+        }
+    }
+}
+
 struct PrefixSummary: Codable, Identifiable, Equatable {
     let name: String
     let path: String
@@ -665,12 +736,15 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
     let initialized: Bool
     let cjkFontsPresent: Bool
     let cjkFontsFiles: [String]
+    let fontMode: String
+    let customFonts: [String]
     let dpi: Int
     let wineRoot: String?
     let winetricksApplied: [String]
     let presetsApplied: [String]
 
     var id: String { path }
+    var resolvedFontMode: FontPolicyMode { FontPolicyMode(rawValue: fontMode) ?? .clean }
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -679,6 +753,8 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
         case initialized
         case cjkFontsPresent = "cjk_fonts_present"
         case cjkFontsFiles = "cjk_fonts_files"
+        case fontMode = "font_mode"
+        case customFonts = "custom_fonts"
         case dpi
         case wineRoot = "wine_root"
         case winetricksApplied = "winetricks_applied"
@@ -693,10 +769,50 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
         initialized = try c.decodeIfPresent(Bool.self, forKey: .initialized) ?? false
         cjkFontsPresent = try c.decodeIfPresent(Bool.self, forKey: .cjkFontsPresent) ?? false
         cjkFontsFiles = try c.decodeIfPresent([String].self, forKey: .cjkFontsFiles) ?? []
+        fontMode = try c.decodeIfPresent(String.self, forKey: .fontMode) ?? "clean"
+        customFonts = try c.decodeIfPresent([String].self, forKey: .customFonts) ?? []
         dpi = try c.decodeIfPresent(Int.self, forKey: .dpi) ?? 96
         wineRoot = try c.decodeIfPresent(String.self, forKey: .wineRoot)
         winetricksApplied = try c.decodeIfPresent([String].self, forKey: .winetricksApplied) ?? []
         presetsApplied = try c.decodeIfPresent([String].self, forKey: .presetsApplied) ?? []
+    }
+}
+
+struct PrefixFontItem: Codable, Identifiable, Equatable {
+    let filename: String
+    let path: String
+    let families: [String]
+    let sizeBytes: UInt64
+    let isSymlink: Bool
+    let builtin: Bool
+    let custom: Bool
+
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case filename
+        case path
+        case families
+        case sizeBytes = "size_bytes"
+        case isSymlink = "is_symlink"
+        case builtin
+        case custom
+    }
+}
+
+struct PrefixFontsResponse: Codable {
+    let ok: Bool
+    let root: String
+    let fontsDir: String
+    let fontMode: String
+    let fonts: [PrefixFontItem]
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case root
+        case fontsDir = "fonts_dir"
+        case fontMode = "font_mode"
+        case fonts
     }
 }
 

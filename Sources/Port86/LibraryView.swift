@@ -529,17 +529,20 @@ struct LibraryView: View {
                 }
             }
         }
-        Menu(l10n.t("修复中文/日语方块乱码", "Fix CJK/JP Box Font Glitches")) {
-            Button(l10n.t("重新注入 macOS 系统字库（推荐）", "Re-inject macOS CJK & JP Fonts")) {
-                Task {
-                    if item.runnerMode == .crossoverBottle {
-                        _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle)
-                    } else {
-                        _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil)
+        Menu(l10n.t("字体策略 / 修复中文日语乱码", "Font Policy & CJK/JP Fix")) {
+            ForEach(FontPolicyMode.allCases) { mode in
+                Button(l10n.t(mode.labelZh, mode.labelEn)) {
+                    Task {
+                        if item.runnerMode == .crossoverBottle {
+                            _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: mode.rawValue)
+                        } else {
+                            _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: mode.rawValue)
+                        }
                     }
                 }
             }
             if item.runnerMode == .customWine && !item.winePrefix.isEmpty {
+                Divider()
                 Button(l10n.t("Winetricks 兜底：安装 cjkfonts", "Winetricks Fallback: cjkfonts")) {
                     showLiveLog = true
                     Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["cjkfonts"]) }

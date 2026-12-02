@@ -94,6 +94,7 @@ final class BackendService: ObservableObject {
     @Published var prefixesDir: String = ""
     @Published var prefixes: [PrefixSummary] = []
     @Published var selectedPrefixPath: String = ""
+    @Published var selectedPrefixFonts: [PrefixFontItem] = []
 
     @Published var gcenxReleases: [GcenxRelease] = []
     @Published var isFetchingReleases: Bool = false
@@ -574,6 +575,7 @@ final class BackendService: ObservableObject {
         name: String,
         wineRoot: String,
         cjkFonts: Bool,
+        fontMode: String = "clean",
         dpi: Int,
         preset: String,
         noWinetricks: Bool = false
@@ -599,6 +601,7 @@ final class BackendService: ObservableObject {
             "--prefix", targetPath,
             "--wine", wineRoot.isEmpty ? "auto" : wineRoot,
             "--name", cleanName,
+            "--font-mode", fontMode,
             "--dpi", "\(dpi)",
             "--preset", preset,
             "--json",
@@ -616,15 +619,22 @@ final class BackendService: ObservableObject {
         }
         await refreshPrefixes()
         selectedPrefixPath = targetPath
+        await refreshPrefixFonts(prefixPath: targetPath)
         isBusy = false
         return prefixes.first(where: { $0.path == targetPath })
     }
 
-    func applyCJKFonts(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, dpi: Int? = nil) async -> Bool {
+    func applyCJKFonts(
+        prefixPath: String?,
+        wineRoot: String?,
+        crossoverBottle: String?,
+        mode: String = "clean",
+        dpi: Int? = nil
+    ) async -> Bool {
         isBusy = true
         lastError = nil
-        prefixTaskStatus = "Injecting offline macOS CJK & Japanese fonts..."
-        var args = ["prefix", "cjk-fonts", "--json"]
+        prefixTaskStatus = "Applying font policy (\(mode))..."
+        var args = ["prefix", "cjk-fonts", "--mode", mode, "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
         } else if let prefixPath, !prefixPath.isEmpty {
@@ -646,6 +656,91 @@ final class BackendService: ObservableObject {
         if !res.stderr.isEmpty { appendConsole(res.stderr) }
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        if let prefixPath, !prefixPath.isEmpty, prefixPath == selectedPrefixPath {
+            await refreshPrefixFonts(prefixPath: prefixPath)
+        }
+        isBusy = false
+        prefixTaskStatus = ""
+        return res.exitCode == 0
+    }
+
+    func refreshPrefixFonts(prefixPath: String?, crossoverBottle: String? = nil) async {
+        var args = ["prefix", "fonts", "--list", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+        } else {
+            selectedPrefixFonts = []
+            return
+        }
+        let res = await runCLI(arguments: args)
+        guard res.exitCode == 0, let data = res.stdout.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(PrefixFontsResponse.self, from: data) else {
+            return
+        }
+        selectedPrefixFonts = decoded.fonts
+    }
+
+    func addCustomFonts(prefixPath: String?, crossoverBottle: String? = nil, urls: [URL]) async -> Bool {
+        guard !urls.isEmpty else { return false }
+        isBusy = true
+        lastError = nil
+        prefixTaskStatus = "Importing custom fonts..."
+        var args = ["prefix", "fonts", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+        } else {
+            isBusy = false
+            prefixTaskStatus = ""
+            return false
+        }
+        args.append("--add")
+        args.append(contentsOf: urls.map(\.path))
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if let data = res.stdout.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(PrefixFontsResponse.self, from: data) {
+            selectedPrefixFonts = decoded.fonts
+        }
+        await refreshPrefixes()
+        isBusy = false
+        prefixTaskStatus = ""
+        return res.exitCode == 0
+    }
+
+    func removeCustomFont(prefixPath: String?, crossoverBottle: String? = nil, filename: String) async -> Bool {
+        isBusy = true
+        lastError = nil
+        prefixTaskStatus = "Removing font \(filename)..."
+        var args = ["prefix", "fonts", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+        } else {
+            isBusy = false
+            prefixTaskStatus = ""
+            return false
+        }
+        args += ["--remove", filename]
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if let data = res.stdout.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(PrefixFontsResponse.self, from: data) {
+            selectedPrefixFonts = decoded.fonts
         }
         await refreshPrefixes()
         isBusy = false
