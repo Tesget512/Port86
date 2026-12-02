@@ -126,6 +126,7 @@ echo "[2/5] Generating AppIcon.icns..."
 TMP_ICON=$(mktemp -d "${TMPDIR:-/tmp}/port86-icon.XXXXXX")
 trap 'rm -rf "$TMP_ICON"' EXIT
 PATH="$SYS_PATH" xcrun -sdk macosx swift "$REPO_ROOT/scripts/make-app-icon.swift" "$TMP_ICON/AppIcon.icns"
+PATH="$SYS_PATH" "$REPO_ROOT/scripts/build-wine-app.sh" "$TMP_ICON/Wine.app"
 
 echo "[3/5] Assembling ${APP_BUNDLE}..."
 rm -rf "$APP_BUNDLE"
@@ -133,6 +134,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/share"
 cp -p "$SWIFT_BIN" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod 755 "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 cp -p "$TMP_ICON/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+cp -R "$TMP_ICON/Wine.app" "$APP_BUNDLE/Contents/Resources/Wine.app"
 cp -p "$REPO_ROOT/LICENSE" "$APP_BUNDLE/Contents/Resources/share/Port86-LICENSE"
 cp -p "$REPO_ROOT/README.md" "$APP_BUNDLE/Contents/Resources/share/Port86-README.md"
 
@@ -145,6 +147,7 @@ if [ -n "$RUNTIME_DIR" ] || [ -n "$CLI_DIR" ]; then
   }
   mkdir -p \
     "$APP_BUNDLE/Contents/Resources/bin" \
+    "$APP_BUNDLE/Contents/Resources/bin/steam-wrapper" \
     "$APP_BUNDLE/Contents/Resources/runtime/x86_64-windows" \
     "$APP_BUNDLE/Contents/Resources/runtime/x86_64-unix"
 
@@ -154,6 +157,15 @@ if [ -n "$RUNTIME_DIR" ] || [ -n "$CLI_DIR" ]; then
     chmod 755 "$APP_BUNDLE/Contents/Resources/bin/$tool"
   done
   EMBED_DOCTOR="$APP_BUNDLE/Contents/Resources/bin/gptk-x86-doctor"
+  if [ -d "$CLI_DIR/port86_core" ]; then
+    rm -rf "$APP_BUNDLE/Contents/Resources/bin/port86_core"
+    cp -R "$CLI_DIR/port86_core" "$APP_BUNDLE/Contents/Resources/bin/port86_core"
+  fi
+  if [ -d "$CLI_DIR/steam-wrapper" ]; then
+    for steam_asset in "$CLI_DIR/steam-wrapper/"*.exe; do
+      [ -f "$steam_asset" ] && cp -p "$steam_asset" "$APP_BUNDLE/Contents/Resources/bin/steam-wrapper/"
+    done
+  fi
 
   DLL_LIST="d3d10core.dll d3d11.dll d3d12.dll d3d12core.dll dxgi.dll nvapi64.dll nvngx.dll winemetal.dll"
   for dll in $DLL_LIST; do
@@ -260,9 +272,11 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 EOF
 
 echo "[4/5] Ad-hoc signing bundle (inside-out)..."
+PATH="$SYS_PATH" codesign --force -s - "$APP_BUNDLE/Contents/Resources/Wine.app"
 [ -n "$EMBED_DOCTOR" ] && PATH="$SYS_PATH" codesign --force -s - "$EMBED_DOCTOR"
 [ -n "$EMBED_WINEMETAL" ] && PATH="$SYS_PATH" codesign --force -s - "$EMBED_WINEMETAL"
 PATH="$SYS_PATH" codesign --force -s - "$APP_BUNDLE"
+PATH="$SYS_PATH" codesign --verify --deep --strict "$APP_BUNDLE/Contents/Resources/Wine.app"
 [ -n "$EMBED_DOCTOR" ] && PATH="$SYS_PATH" codesign --verify --strict "$EMBED_DOCTOR"
 [ -n "$EMBED_WINEMETAL" ] && PATH="$SYS_PATH" codesign --verify --strict "$EMBED_WINEMETAL"
 PATH="$SYS_PATH" codesign --verify --deep --strict "$APP_BUNDLE"
