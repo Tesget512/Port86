@@ -79,4 +79,26 @@ final class LibraryStore: ObservableObject {
             save()
         }
     }
+
+    @discardableResult
+    func duplicate(id: UUID) -> LibraryItem? {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return nil }
+        let orig = items[idx]
+        let newID = UUID()
+        var copy = orig
+        copy.id = newID
+        copy.title = "\(orig.title) (Copy)"
+        copy.createdAt = Date()
+        copy.lastLaunchedAt = nil
+
+        if !orig.iconPath.isEmpty, FileManager.default.fileExists(atPath: orig.iconPath) {
+            let newIconPath = iconDestinationPath(for: newID)
+            if (try? FileManager.default.copyItem(atPath: orig.iconPath, toPath: newIconPath)) != nil {
+                copy.iconPath = newIconPath
+            }
+        }
+        items.insert(copy, at: idx + 1)
+        save()
+        return copy
+    }
 }

@@ -409,7 +409,7 @@ struct LibraryView: View {
     }
 
     private func gridCard(_ item: LibraryItem) -> some View {
-        let isRunningThis = service.isGameRunning && service.runningItemID == item.id
+        let isRunningThis = service.isItemRunning(item.id)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 itemIconView(item, size: 44)
@@ -463,7 +463,6 @@ struct LibraryView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .disabled(service.isGameRunning)
                 }
 
                 Spacer(minLength: 4)
@@ -512,13 +511,19 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func itemContextMenu(_ item: LibraryItem) -> some View {
+        let isRunningThis = service.isItemRunning(item.id)
         Button(l10n.t("启动", "Launch")) {
             showLiveLog = true
             service.launchLibraryItem(item, store: store)
         }
-        .disabled(service.isGameRunning)
+        .disabled(isRunningThis)
+        if isRunningThis {
+            Button(l10n.t("停止此应用", "Stop This App")) {
+                Task { await service.forceStopLibraryItem(item, killWineserver: false) }
+            }
+        }
         Button(l10n.t("强制结束容器进程 (Kill Wineserver)", "Force Kill Wineserver")) {
-            Task { await service.forceStopLibraryItem(item) }
+            Task { await service.forceStopLibraryItem(item, killWineserver: true) }
         }
         Menu(l10n.t("切换图形渲染层", "Switch Graphics Layer")) {
             ForEach(GraphicsBackend.allCases) { b in
@@ -581,6 +586,14 @@ struct LibraryView: View {
         }
         Divider()
         Button(l10n.t("编辑配置…", "Edit Settings…")) { editingItem = item }
+        Button(l10n.t("复制配置", "Duplicate Config")) {
+            if let copy = store.duplicate(id: item.id) {
+                editingItem = copy
+            }
+        }
+        Button(l10n.t("导出为 .app 快捷方式…", "Export as macOS .app Shortcut…")) {
+            promptAndExportAppShortcut(for: item, service: service, l10n: l10n)
+        }
         Button(l10n.t("在 Finder 中打开目录", "Open Folder in Finder")) { service.revealItemDirectory(item) }
         Divider()
         Button(l10n.t("从库中移除", "Remove from Library"), role: .destructive) {
@@ -589,7 +602,7 @@ struct LibraryView: View {
     }
 
     private func listRow(_ item: LibraryItem) -> some View {
-        let isRunningThis = service.isGameRunning && service.runningItemID == item.id
+        let isRunningThis = service.isItemRunning(item.id)
         return HStack(spacing: 10) {
             itemIconView(item, size: 32)
             VStack(alignment: .leading, spacing: 2) {
@@ -627,7 +640,6 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(service.isGameRunning)
             }
             Button(l10n.t("配置", "Edit")) { editingItem = item }.controlSize(.small)
             Button(l10n.t("目录", "Dir")) { service.revealItemDirectory(item) }.controlSize(.small)
@@ -664,14 +676,17 @@ struct LibraryView: View {
     }
 
     private var liveLogDrawer: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let selectedSession = service.activeLogFilterID.flatMap { service.appSessions[$0] }
+        let displayedLog = selectedSession?.log ?? service.liveLog
+
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(l10n.t("实时运行与安装日志 (stdout / stderr)", "Live Launch & Installer Output"))
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
-                if service.isGameRunning {
+                if service.runningSessionCount > 0 {
                     ProgressView().controlSize(.mini)
-                    Text(l10n.t("进程运行中", "Running"))
+                    Text(l10n.t("\(service.runningSessionCount) 个进程运行中", "\(service.runningSessionCount) running"))
                         .font(.caption2)
                         .foregroundStyle(.green)
                 }
@@ -680,10 +695,17 @@ struct LibraryView: View {
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
                     .font(.caption)
-                if service.isGameRunning {
-                    Button(l10n.t("强制终止", "Kill")) {
-                        let running = store.items.first(where: { $0.id == service.runningItemID })
-                        Task { await service.forceStopLibraryItem(running) }
+                if let sel = selectedSession, sel.isRunning {
+                    Button(l10n.t("停止当前应用", "Kill This App")) {
+                        let target = store.items.first(where: { $0.id == sel.id })
+                        Task { await service.forceStopLibraryItem(target, killWineserver: false) }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                } else if service.isGameRunning {
+                    Button(l10n.t("全部终止", "Kill All")) {
+                        Task { await service.forceStopLibraryItem(nil, killWineserver: false) }
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -691,20 +713,74 @@ struct LibraryView: View {
                 }
                 Button(l10n.t("复制", "Copy")) {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(service.liveLog, forType: .string)
+                    NSPasteboard.general.setString(displayedLog, forType: .string)
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
                 Button(l10n.t("清空", "Clear")) {
-                    service.liveLog = ""
-                    service.detectedMissingVerbs = []
-                    service.detectedLocaleEmulatorHint = false
+                    service.clearLog(for: service.activeLogFilterID)
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
             }
             .padding(.horizontal, 12)
             .padding(.top, 6)
+
+            if !service.orderedSessions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Button {
+                            service.activeLogFilterID = nil
+                        } label: {
+                            Text(l10n.t("全部日志", "All Logs"))
+                                .font(.caption2.weight(service.activeLogFilterID == nil ? .bold : .regular))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule().fill(service.activeLogFilterID == nil ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.12))
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        ForEach(service.orderedSessions) { session in
+                            let isSelected = service.activeLogFilterID == session.id
+                            HStack(spacing: 4) {
+                                Button {
+                                    service.activeLogFilterID = session.id
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(session.isRunning ? Color.green : Color.secondary)
+                                            .frame(width: 6, height: 6)
+                                        Text(session.title)
+                                            .font(.caption2.weight(isSelected ? .bold : .regular))
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                if !session.isRunning {
+                                    Button {
+                                        service.dismissFinishedSession(session.id)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule().fill(isSelected ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.12))
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .padding(.vertical, 2)
+            }
 
             if !service.detectedMissingVerbs.isEmpty {
                 HStack(spacing: 8) {
@@ -749,7 +825,7 @@ struct LibraryView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(service.liveLog.isEmpty ? l10n.t("暂无日志输出。", "No log output yet.") : service.liveLog)
+                        Text(displayedLog.isEmpty ? l10n.t("暂无日志输出。", "No log output yet.") : displayedLog)
                             .font(.system(.caption, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12)
@@ -760,7 +836,7 @@ struct LibraryView: View {
                             .id("liveLogBottom")
                     }
                 }
-                .onChange(of: service.liveLog) { _, _ in
+                .onChange(of: displayedLog) { _, _ in
                     if autoScrollLog {
                         proxy.scrollTo("liveLogBottom", anchor: .bottom)
                     }

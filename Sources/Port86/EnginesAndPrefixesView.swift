@@ -8,25 +8,79 @@ struct EnginesAndPrefixesView: View {
 
     @State private var section: EngineSection = .prefixes
     @State private var showCreatePrefix = false
+    @State private var showClonePrefix = false
     @State private var showConsole = false
     @State private var selectedDPI: Int = 96
     @State private var selectedFontSmooth: FontSmoothMode = .rgb
+    @State private var selectedWinver: PrefixWinverOption = .win10
+    @State private var newDriveLetter: String = "D"
     @State private var showBuiltinFonts: Bool = false
     @State private var showInstalledFontsDisclosure: Bool = false
     @State private var fontSearchText: String = ""
     @State private var selectedVerbs: Set<String> = ["vcrun2022", "d3dcompiler_47"]
     @State private var confirmDeletePrefix = false
 
-    private let availableVerbs: [(id: String, descZh: String, descEn: String)] = [
-        ("vcrun2022", "VC++ 2015–2022 运行库 (vcrun2022)", "VC++ 2015–2022 Runtime (vcrun2022)"),
-        ("vcrun2019", "VC++ 2019 运行库 (vcrun2019)", "VC++ 2019 Runtime (vcrun2019)"),
-        ("vcrun2013", "VC++ 2013 运行库 (vcrun2013)", "VC++ 2013 Runtime (vcrun2013)"),
-        ("riched20", "RichEdit 2.0 控件（QQ/微信/办公必需）", "RichEdit 2.0 (Office / IM apps)"),
-        ("gdiplus", "GDI+ 图形库（日常软件图标与界面）", "GDI+ Graphics Library"),
-        ("corefonts", "Windows 基础英文字体 (corefonts)", "Core Windows Latin Fonts"),
-        ("d3dcompiler_47", "HLSL 着色器编译器 47 (d3dcompiler_47)", "D3DCompiler 47"),
-        ("d3dcompiler_43", "HLSL 着色器编译器 43 (DX9/DX11 旧作)", "D3DCompiler 43"),
-        ("dotnet48", ".NET Framework 4.8", ".NET Framework 4.8"),
+    private struct VerbCategoryGroup: Identifiable {
+        let id: String
+        let titleZh: String
+        let titleEn: String
+        let verbs: [(id: String, descZh: String, descEn: String)]
+    }
+
+    private let verbCategories: [VerbCategoryGroup] = [
+        VerbCategoryGroup(
+            id: "cpp",
+            titleZh: "C++ 运行库",
+            titleEn: "C++ Runtimes",
+            verbs: [
+                ("vcrun2022", "VC++ 2015–2022 (vcrun2022)", "VC++ 2015–2022 (vcrun2022)"),
+                ("vcrun2019", "VC++ 2019 (vcrun2019)", "VC++ 2019 (vcrun2019)"),
+                ("vcrun2015", "VC++ 2015 (vcrun2015)", "VC++ 2015 (vcrun2015)"),
+                ("vcrun2013", "VC++ 2013 (vcrun2013)", "VC++ 2013 (vcrun2013)"),
+                ("vcrun2010", "VC++ 2010 (vcrun2010)", "VC++ 2010 (vcrun2010)"),
+            ]
+        ),
+        VerbCategoryGroup(
+            id: "dx",
+            titleZh: "DirectX 与着色器",
+            titleEn: "DirectX & Shaders",
+            verbs: [
+                ("d3dcompiler_47", "D3DCompiler 47 (d3dcompiler_47)", "D3DCompiler 47"),
+                ("d3dcompiler_43", "D3DCompiler 43 (d3dcompiler_43)", "D3DCompiler 43"),
+                ("d3dx9", "DirectX 9 扩展 (d3dx9)", "DirectX 9 (d3dx9)"),
+                ("d3dx11_43", "DirectX 11 扩展 (d3dx11_43)", "DirectX 11 (d3dx11_43)"),
+            ]
+        ),
+        VerbCategoryGroup(
+            id: "sys",
+            titleZh: "系统与界面控件",
+            titleEn: "System & UI Controls",
+            verbs: [
+                ("riched20", "RichEdit 2.0 (riched20)", "RichEdit 2.0 (riched20)"),
+                ("gdiplus", "GDI+ 图形库 (gdiplus)", "GDI+ (gdiplus)"),
+                ("msxml6", "MSXML 6.0 解析器 (msxml6)", "MSXML 6.0 (msxml6)"),
+                ("corefonts", "Windows 基础字体 (corefonts)", "Core Windows Fonts"),
+            ]
+        ),
+        VerbCategoryGroup(
+            id: "runtime",
+            titleZh: "运行时框架 (.NET / WebView2)",
+            titleEn: "Runtimes (.NET / WebView2)",
+            verbs: [
+                ("dotnet48", ".NET Framework 4.8", ".NET Framework 4.8"),
+                ("dotnetdesktop6", ".NET Desktop 6 (dotnetdesktop6)", ".NET Desktop 6"),
+                ("webview2", "Edge WebView2 (webview2)", "Edge WebView2"),
+            ]
+        ),
+        VerbCategoryGroup(
+            id: "audio",
+            titleZh: "音频与媒体",
+            titleEn: "Audio & Media",
+            verbs: [
+                ("xact", "XACT 音频引擎 (xact)", "XACT Audio (xact)"),
+                ("faudio", "FAudio (faudio)", "FAudio (faudio)"),
+            ]
+        ),
     ]
 
     private var selectedPrefix: PrefixSummary? {
@@ -59,6 +113,8 @@ struct EnginesAndPrefixesView: View {
             if let p = selectedPrefix {
                 selectedDPI = p.dpi
                 selectedFontSmooth = p.resolvedFontSmooth
+                selectedWinver = p.resolvedWinver
+                newDriveLetter = firstAvailableDriveLetter(for: p)
                 Task { await service.refreshPrefixFonts(prefixPath: p.path) }
             }
         }
@@ -75,6 +131,11 @@ struct EnginesAndPrefixesView: View {
         }
         .sheet(isPresented: $showCreatePrefix) {
             CreatePrefixSheet(service: service)
+        }
+        .sheet(isPresented: $showClonePrefix) {
+            if let p = selectedPrefix {
+                ClonePrefixSheet(service: service, sourcePrefix: p)
+            }
         }
         .confirmationDialog(
             l10n.t("将独立 Wine 容器移至废纸篓？", "Move Wine Prefix to Trash?"),
@@ -97,6 +158,8 @@ struct EnginesAndPrefixesView: View {
             if let p = selectedPrefix {
                 selectedDPI = p.dpi
                 selectedFontSmooth = p.resolvedFontSmooth
+                selectedWinver = p.resolvedWinver
+                newDriveLetter = firstAvailableDriveLetter(for: p)
                 Task { await service.refreshPrefixFonts(prefixPath: p.path) }
             } else {
                 service.selectedPrefixFonts = []
@@ -190,6 +253,8 @@ struct EnginesAndPrefixesView: View {
                                         service.selectedPrefixPath = pref.path
                                         selectedDPI = pref.dpi
                                         selectedFontSmooth = pref.resolvedFontSmooth
+                                        selectedWinver = pref.resolvedWinver
+                                        newDriveLetter = firstAvailableDriveLetter(for: pref)
                                         Task { await service.refreshPrefixFonts(prefixPath: pref.path) }
                                     } label: {
                                         HStack(spacing: 8) {
@@ -200,7 +265,7 @@ struct EnginesAndPrefixesView: View {
                                                     .font(.subheadline.weight(.semibold))
                                                     .foregroundStyle(.primary)
                                                     .lineLimit(1)
-                                                Text("\(l10n.t(pref.resolvedFontMode.shortZh, pref.resolvedFontMode.shortEn)) · DPI \(pref.dpi)")
+                                                Text("\(pref.resolvedWinver.rawValue) · \(l10n.t(pref.resolvedFontMode.shortZh, pref.resolvedFontMode.shortEn)) · DPI \(pref.dpi)")
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
                                             }
@@ -263,6 +328,10 @@ struct EnginesAndPrefixesView: View {
                                             Button(l10n.t("打开 drive_c", "Open drive_c")) {
                                                 service.revealInFinder(path: pref.path + "/drive_c")
                                             }
+                                            Button(l10n.t("APFS 克隆备份…", "APFS Clone…")) {
+                                                showClonePrefix = true
+                                            }
+                                            .disabled(service.isBusy)
                                             Button(l10n.t("Kill Wineserver", "Kill")) {
                                                 Task { await service.launchPrefixTool(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, tool: "kill") }
                                             }
@@ -273,6 +342,123 @@ struct EnginesAndPrefixesView: View {
                                         .controlSize(.small)
                                     }
                                     .padding(.top, 4)
+                                }
+                                .padding(6)
+                            }
+
+                            GroupBox(l10n.t("容器系统设置（Windows 版本 / APFS 克隆 / 盘符沙盒）", "Prefix System (Windows Version / APFS Clone / Drive Sandbox)")) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 8) {
+                                        Text(l10n.t("模拟 Windows 版本：", "Windows Version:"))
+                                            .font(.caption.bold())
+                                        Picker("", selection: $selectedWinver) {
+                                            ForEach(PrefixWinverOption.allCases) { ver in
+                                                Text(ver.title(l10n)).tag(ver)
+                                            }
+                                        }
+                                        .labelsHidden()
+                                        .frame(width: 210)
+                                        Button(l10n.t("应用版本", "Apply Version")) {
+                                            showConsole = true
+                                            Task {
+                                                _ = await service.applyWinver(
+                                                    prefixPath: pref.path,
+                                                    wineRoot: pref.wineRoot,
+                                                    crossoverBottle: nil,
+                                                    version: selectedWinver.rawValue
+                                                )
+                                            }
+                                        }
+                                        .disabled(service.isBusy)
+
+                                        Spacer()
+
+                                        Button {
+                                            showClonePrefix = true
+                                        } label: {
+                                            Label(l10n.t("APFS 瞬时克隆容器…", "APFS Instant Clone…"), systemImage: "doc.on.doc.fill")
+                                        }
+                                        .disabled(service.isBusy)
+                                    }
+                                    .controlSize(.small)
+
+                                    Divider()
+
+                                    HStack(spacing: 8) {
+                                        Toggle(
+                                            l10n.t("暴露宿主机根目录 (Z: → /)", "Expose Host Root (Z: → /)"),
+                                            isOn: Binding(
+                                                get: { pref.zDriveEnabled },
+                                                set: { enabled in
+                                                    showConsole = true
+                                                    Task {
+                                                        _ = await service.managePrefixDrives(prefixPath: pref.path, zDrive: enabled)
+                                                    }
+                                                }
+                                            )
+                                        )
+                                        .toggleStyle(.switch)
+                                        .controlSize(.small)
+                                        .font(.caption.bold())
+                                        .disabled(service.isBusy)
+
+                                        Text(l10n.t("关闭 Z: 可隔离宿主机文件，防止 Windows 软件误扫根目录", "Disable Z: to sandbox Windows apps away from macOS /"))
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ForEach(pref.drives) { drv in
+                                            HStack(spacing: 8) {
+                                                BadgeChip(text: "\(drv.letter):", tint: drv.protected ? .blue : (drv.letter == "Z" ? .orange : .secondary))
+                                                Text(drv.resolved.isEmpty ? drv.target : drv.resolved)
+                                                    .font(.caption2.monospaced())
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                                if !drv.exists {
+                                                    BadgeChip(text: l10n.t("目标不存在", "Missing"), tint: .red)
+                                                }
+                                                Spacer()
+                                                if !drv.protected {
+                                                    Button {
+                                                        showConsole = true
+                                                        Task {
+                                                            _ = await service.managePrefixDrives(prefixPath: pref.path, removeLetter: drv.letter)
+                                                        }
+                                                    } label: {
+                                                        Image(systemName: "trash")
+                                                            .foregroundStyle(.red)
+                                                    }
+                                                    .buttonStyle(.borderless)
+                                                    .disabled(service.isBusy)
+                                                    .help(l10n.t("移除 \(drv.letter): 盘符映射", "Remove \(drv.letter): mapping"))
+                                                }
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
+                                        }
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        Text(l10n.t("新增自定义盘符：", "Add Drive Mapping:")).font(.caption)
+                                        Picker("", selection: $newDriveLetter) {
+                                            ForEach(availableDriveLetters(for: pref), id: \.self) { ltr in
+                                                Text("\(ltr):").tag(ltr)
+                                            }
+                                        }
+                                        .labelsHidden()
+                                        .frame(width: 70)
+                                        Button {
+                                            addDriveMappingPrompt(for: pref)
+                                        } label: {
+                                            Label(l10n.t("选择目录并映射…", "Choose Folder & Map…"), systemImage: "externaldrive.badge.plus")
+                                        }
+                                        .disabled(service.isBusy || availableDriveLetters(for: pref).isEmpty)
+                                        Spacer()
+                                    }
+                                    .controlSize(.small)
                                 }
                                 .padding(6)
                             }
@@ -547,7 +733,7 @@ struct EnginesAndPrefixesView: View {
                                 .padding(6)
                             }
 
-                            GroupBox(l10n.t("自动化运行库管线 (Winetricks)", "Automated Runtime Pipeline (Winetricks)")) {
+                            GroupBox(l10n.t("依赖库市场与自动化管线 (Winetricks)", "Runtime Catalog & Pipeline (Winetricks)")) {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack(spacing: 8) {
                                         Button {
@@ -580,31 +766,59 @@ struct EnginesAndPrefixesView: View {
                                     }
                                     .controlSize(.small)
 
+                                    if service.winetricksStepTotal > 0 {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack {
+                                                Text(l10n.t(
+                                                    "正在安装运行库 (\(service.winetricksStepIndex)/\(service.winetricksStepTotal))：\(service.winetricksCurrentVerb)",
+                                                    "Installing verb (\(service.winetricksStepIndex)/\(service.winetricksStepTotal)): \(service.winetricksCurrentVerb)"
+                                                ))
+                                                .font(.caption2.bold())
+                                                Spacer()
+                                            }
+                                            ProgressView(value: Double(service.winetricksStepIndex), total: Double(max(1, service.winetricksStepTotal)))
+                                                .progressViewStyle(.linear)
+                                        }
+                                    }
+
                                     Divider()
 
-                                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 6) {
-                                        ForEach(availableVerbs, id: \.id) { item in
-                                            let installed = pref.winetricksApplied.contains(item.id)
-                                            Toggle(isOn: Binding(
-                                                get: { selectedVerbs.contains(item.id) },
-                                                set: { if $0 { selectedVerbs.insert(item.id) } else { selectedVerbs.remove(item.id) } }
-                                            )) {
-                                                HStack(spacing: 5) {
-                                                    Text(l10n.t(item.descZh, item.descEn)).font(.caption)
-                                                    if installed {
-                                                        BadgeChip(text: l10n.t("已安装", "Installed"), tint: .green)
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        ForEach(verbCategories) { cat in
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text(l10n.t(cat.titleZh, cat.titleEn))
+                                                    .font(.caption.bold())
+                                                    .foregroundStyle(.secondary)
+                                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 5) {
+                                                    ForEach(cat.verbs, id: \.id) { item in
+                                                        let installed = pref.winetricksApplied.contains(item.id)
+                                                        Toggle(isOn: Binding(
+                                                            get: { selectedVerbs.contains(item.id) },
+                                                            set: { if $0 { selectedVerbs.insert(item.id) } else { selectedVerbs.remove(item.id) } }
+                                                        )) {
+                                                            HStack(spacing: 5) {
+                                                                Text(l10n.t(item.descZh, item.descEn)).font(.caption)
+                                                                if installed {
+                                                                    BadgeChip(text: l10n.t("已安装", "Installed"), tint: .green)
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
+                                            }
+                                            if cat.id != verbCategories.last?.id {
+                                                Divider()
                                             }
                                         }
                                     }
 
                                     HStack {
-                                        Button(l10n.t("安装勾选组件", "Install Checked Verbs")) {
+                                        Button(l10n.t("批量静默安装已选 (\(selectedVerbs.count))", "Install Checked (\(selectedVerbs.count))")) {
                                             showConsole = true
                                             let list = Array(selectedVerbs).sorted()
                                             Task { _ = await service.runWinetricks(prefixPath: pref.path, wineRoot: pref.wineRoot, preset: nil, verbs: list) }
                                         }
+                                        .buttonStyle(.borderedProminent)
                                         .controlSize(.small)
                                         .disabled(service.isBusy || selectedVerbs.isEmpty)
 
@@ -1073,6 +1287,35 @@ struct EnginesAndPrefixesView: View {
             Task { _ = await service.importLocalWineEngine(url: u) }
         }
     }
+
+    private func availableDriveLetters(for pref: PrefixSummary) -> [String] {
+        let used = Set(pref.drives.map { $0.letter.uppercased() })
+        return (68...89) // D..Y
+            .compactMap { UnicodeScalar($0).map { String($0) } }
+            .filter { !used.contains($0) }
+    }
+
+    private func firstAvailableDriveLetter(for pref: PrefixSummary) -> String {
+        availableDriveLetters(for: pref).first ?? "D"
+    }
+
+    private func addDriveMappingPrompt(for pref: PrefixSummary) {
+        let letter = newDriveLetter
+        let p = NSOpenPanel()
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        p.allowsMultipleSelection = false
+        p.message = l10n.t(
+            "选择要挂载为 \(letter): 盘的宿主机目录",
+            "Choose a host folder to map as \(letter): drive"
+        )
+        if p.runModal() == .OK, let u = p.url {
+            showConsole = true
+            Task {
+                _ = await service.managePrefixDrives(prefixPath: pref.path, setMapping: (letter, u))
+            }
+        }
+    }
 }
 
 struct CreatePrefixSheet: View {
@@ -1171,6 +1414,61 @@ struct CreatePrefixSheet: View {
             if wineRoot.isEmpty {
                 wineRoot = service.detectedWineEngines.first?.wineRoot ?? ""
             }
+        }
+    }
+}
+
+struct ClonePrefixSheet: View {
+    @ObservedObject var service: BackendService
+    let sourcePrefix: PrefixSummary
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var cloneName: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l10n.t("APFS 瞬时克隆容器", "APFS Instant Prefix Clone"))
+                .font(.headline)
+
+            Text(l10n.t(
+                "使用 macOS APFS 写时复制 (cp -cRP) 瞬间创建「\(sourcePrefix.name)」的独立副本，零额外磁盘占用，软链完好保留。非常适合安装运行库或未知软件前的安全快照。",
+                "Uses macOS APFS copy-on-write (cp -cRP) to instantly clone '\(sourcePrefix.name)' with zero extra disk usage while keeping symlinks intact."
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            TextField(l10n.t("新容器名称", "New Prefix Name"), text: $cloneName)
+                .textFieldStyle(.roundedBorder)
+
+            if service.isBusy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(service.prefixTaskStatus)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button(l10n.t("取消", "Cancel")) { dismiss() }
+                Button(l10n.t("开始克隆", "Clone Now")) {
+                    Task {
+                        if await service.clonePrefix(sourcePath: sourcePrefix.path, newName: cloneName) {
+                            dismiss()
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(cloneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || service.isBusy)
+            }
+        }
+        .padding(18)
+        .frame(width: 460)
+        .onAppear {
+            cloneName = "\(sourcePrefix.name)-Backup"
         }
     }
 }

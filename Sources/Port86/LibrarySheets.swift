@@ -2,6 +2,31 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
+func promptAndExportAppShortcut(for item: LibraryItem, service: BackendService, l10n: L10n) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [UTType.applicationBundle]
+    panel.canCreateDirectories = true
+    panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+    let safeTitle = item.title.replacingOccurrences(of: "/", with: "-")
+    panel.nameFieldStringValue = "\(safeTitle).app"
+    panel.message = l10n.t(
+        "选择 .app 快捷方式导出位置（默认桌面，双击直接拉起程序）",
+        "Choose where to save the standalone macOS .app shortcut"
+    )
+    guard panel.runModal() == .OK, let dest = panel.url else { return }
+    Task {
+        let res = await service.exportAppShortcut(for: item, destinationAppURL: dest)
+        switch res {
+        case .success(let appURL):
+            service.appendConsole("[export .app] Created \(appURL.path)")
+            NSWorkspace.shared.activateFileViewerSelecting([appURL])
+        case .failure(let err):
+            service.lastError = err.localizedDescription
+        }
+    }
+}
+
 struct GraphicsBackendPickerView: View {
     @Binding var selection: GraphicsBackend
     let runnerMode: LaunchTargetMode
@@ -1273,22 +1298,99 @@ struct EditLibraryItemSheet: View {
                         .padding(6)
                     }
 
-                    GroupBox(l10n.t("D3DMetal-x86 运行选项", "D3DMetal-x86 Options")) {
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
-                            Toggle("Metal HUD", isOn: $draft.options.hud)
-                            Toggle("Extended HUD", isOn: $draft.options.extendedHud)
-                            Toggle("MetalFX Compat", isOn: $draft.options.metalfx)
-                            Toggle("Spatial Upscale", isOn: $draft.options.metalfxSpatial)
-                            Toggle("DXR Raytracing", isOn: $draft.options.dxrEnabled)
-                            Toggle("WINEMSYNC=1", isOn: $draft.options.msync)
-                            Toggle("WINEESYNC=1", isOn: $draft.options.esync)
-                            Toggle("AMD GPU Errors", isOn: $draft.options.gpuErrors)
-                            Toggle("MTL_DEBUG_LAYER", isOn: $draft.options.debugMetal)
-                            Toggle(l10n.t("禁用着色器磁盘缓存", "Disable Shader Cache"), isOn: $draft.noCache)
-                            Toggle(l10n.t("性能剖析 Profile", "Mullion Profile"), isOn: $draft.profile)
+                    GroupBox(l10n.t("启动前命令与并发选项 (Pre-launch / Wine Sync)", "Pre-launch Hook & Wine Sync")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text(l10n.t("启动前命令：", "Pre-launch:")).font(.caption).frame(width: 84, alignment: .leading)
+                                TextField(l10n.t("可选 shell 命令，如脚本预处理或环境变量检查", "Optional shell command run before Wine launch"), text: $draft.preLaunchCommand)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption.monospaced())
+                            }
+                            HStack(spacing: 18) {
+                                Toggle("WINEMSYNC=1", isOn: $draft.options.msync)
+                                Toggle("WINEESYNC=1", isOn: $draft.options.esync)
+                                Toggle(l10n.t("禁用着色器缓存", "Disable Shader Cache"), isOn: $draft.noCache)
+                            }
+                            .font(.caption)
                         }
-                        .font(.caption)
                         .padding(6)
+                    }
+
+                    if draft.graphicsBackend == .d3dmetal {
+                        GroupBox(l10n.t("D3DMetal-x86 专属调优选项", "D3DMetal-x86 Options")) {
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                                Toggle("Metal HUD", isOn: $draft.options.hud)
+                                Toggle("Extended HUD", isOn: $draft.options.extendedHud)
+                                Toggle("MetalFX Compat", isOn: $draft.options.metalfx)
+                                Toggle("Spatial Upscale", isOn: $draft.options.metalfxSpatial)
+                                Toggle("DXR Raytracing", isOn: $draft.options.dxrEnabled)
+                                Toggle("AMD GPU Errors", isOn: $draft.options.gpuErrors)
+                                Toggle("MTL_DEBUG_LAYER", isOn: $draft.options.debugMetal)
+                                Toggle(l10n.t("性能剖析 Profile", "Mullion Profile"), isOn: $draft.profile)
+                            }
+                            .font(.caption)
+                            .padding(6)
+                        }
+                    } else if draft.graphicsBackend == .dxvk {
+                        GroupBox(l10n.t("DXVK-macOS 专属调优选项", "DXVK-macOS Tuning")) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Text("DXVK_HUD:").font(.caption).frame(width: 84, alignment: .leading)
+                                    Picker("", selection: $draft.dxvkHud) {
+                                        Text(l10n.t("默认（跟随 Metal HUD 开关）", "Default (Follow HUD Toggle)")).tag("")
+                                        Text("fps,devinfo").tag("fps,devinfo")
+                                        Text("fps").tag("fps")
+                                        Text("full").tag("full")
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 240)
+                                }
+                                HStack(spacing: 8) {
+                                    Text(l10n.t("锁帧上限：", "Frame Cap:")).font(.caption).frame(width: 84, alignment: .leading)
+                                    TextField("0", value: $draft.dxvkFrameRate, format: .number)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                        .frame(width: 72)
+                                    ForEach([0, 30, 60, 120, 144], id: \.self) { fps in
+                                        Button(fps == 0 ? l10n.t("不限", "Uncapped") : "\(fps)") {
+                                            draft.dxvkFrameRate = fps
+                                        }
+                                        .controlSize(.mini)
+                                    }
+                                }
+                                Toggle(
+                                    l10n.t("关闭 MoltenVK Argument Buffers (MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0，防止 Intel+AMD 掉帧)", "Disable MoltenVK Argument Buffers (MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0)"),
+                                    isOn: $draft.dxvkDisableMetalArgBuffers
+                                )
+                                .font(.caption)
+                            }
+                            .padding(6)
+                        }
+                    } else if draft.graphicsBackend == .dxmt {
+                        GroupBox(l10n.t("DXMT 专属调优选项", "DXMT Tuning")) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle(
+                                    l10n.t("启用 DXMT HUD (DXMT_HUD=1 + Metal HUD)", "Enable DXMT HUD (DXMT_HUD=1 + Metal HUD)"),
+                                    isOn: $draft.dxmtHud
+                                )
+                                .font(.caption)
+                                Text(l10n.t(
+                                    "提示：DXMT 通过独立隔离覆盖层挂载其 winemetal.so，不影响 D3DMetal-x86 与系统容器。",
+                                    "Note: DXMT mounts its own winemetal.so inside a separate overlay without modifying D3DMetal-x86 or prefixes."
+                                ))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            }
+                            .padding(6)
+                        }
+                    } else {
+                        GroupBox(l10n.t("Wine 原生渲染选项 (WineD3D)", "WineD3D Options")) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle("Metal HUD", isOn: $draft.options.hud)
+                                    .font(.caption)
+                            }
+                            .padding(6)
+                        }
                     }
                 }
                 .padding(16)
@@ -1299,6 +1401,11 @@ struct EditLibraryItemSheet: View {
                 Button(l10n.t("删除条目", "Delete"), role: .destructive) {
                     store.delete(id: draft.id)
                     dismiss()
+                }
+                Button {
+                    promptAndExportAppShortcut(for: draft, service: service, l10n: l10n)
+                } label: {
+                    Label(l10n.t("导出 .app 快捷方式…", "Export .app Shortcut…"), systemImage: "square.and.arrow.up.on.square")
                 }
                 Spacer()
                 Button(l10n.t("保存", "Save")) {

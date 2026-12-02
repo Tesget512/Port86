@@ -13,6 +13,8 @@ struct DoctorView: View {
                 if let doc = service.doctorResponse {
                     VStack(alignment: .leading, spacing: 12) {
                         hostAndRuntimeCard(doc)
+                        hostToolsCard(doc)
+                        enginesAndLayersCard(doc)
                         ForEach(doc.hardware.gpus) { gpu in
                             gpuCard(gpu)
                         }
@@ -111,6 +113,120 @@ struct DoctorView: View {
                         "\(doc.shaderCache.exeCount) targets · \(formatByteCount(doc.shaderCache.totalBytes))"
                     )
                 )
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func hostToolsCard(_ doc: DoctorResponse) -> some View {
+        GroupBox(l10n.t("环境工具依赖体检 (Homebrew / Winetricks)", "Host CLI Dependencies (Homebrew / Winetricks)")) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let tools = doc.hostTools {
+                    ForEach(tools.all) { tool in
+                        HStack(spacing: 8) {
+                            StatusPill(
+                                label: tool.found ? l10n.t("就绪", "Ready") : l10n.t("缺失", "Missing"),
+                                ok: tool.found
+                            )
+                            Text(tool.name)
+                                .font(.caption.weight(.semibold))
+                                .frame(width: 90, alignment: .leading)
+                            if let p = tool.path, !p.isEmpty {
+                                Text(p)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            } else {
+                                Text(l10n.t("未安装，建议终端执行：\(tool.installHint)", "Not installed. Run: \(tool.installHint)"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                            Spacer()
+                            if !tool.found {
+                                Button(l10n.t("复制命令", "Copy Cmd")) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(tool.installHint, forType: .string)
+                                }
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
+                } else {
+                    Text(l10n.t("当前内置 gptk-x86 未返回工具依赖详情，请尝试重新探测。", "Host tool probe details unavailable."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func enginesAndLayersCard(_ doc: DoctorResponse) -> some View {
+        let layers: [GraphicsLayerStatus] = doc.graphicsLayers.isEmpty ? service.graphicsLayers : doc.graphicsLayers
+        return GroupBox(l10n.t("Wine 引擎与图形转译层就绪度", "Wine Engines & Graphics Translation Layers")) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    StatusPill(
+                        label: doc.wineEngines.isEmpty ? l10n.t("缺引擎", "No Wine") : l10n.t("\(doc.wineEngines.count) 个 Wine 引擎", "\(doc.wineEngines.count) Engine(s)"),
+                        ok: !doc.wineEngines.isEmpty
+                    )
+                    Text(doc.wineEngines.isEmpty
+                         ? l10n.t("尚未检测到独立 Wine 引擎，请前往「Wine 引擎管理」下载或导入 Gcenx Wine。", "No standalone Wine engine detected. Install Gcenx Wine under Wine Engines.")
+                         : doc.wineEngines.map { "\($0.name) (v\($0.version), unixlib=\($0.hasUnixLibs ? "OK" : "NO"))" }.joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(l10n.t("引擎管理…", "Engines…")) {
+                        service.navigateToEngines()
+                    }
+                    .controlSize(.mini)
+                }
+
+                Divider()
+
+                if layers.isEmpty {
+                    Text(l10n.t("未获取到转译层状态。", "Graphics layer status unavailable."))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(layers) { ly in
+                        HStack(spacing: 8) {
+                            StatusPill(
+                                label: ly.installed ? l10n.t("已就绪", "Ready") : l10n.t("未安装", "Not Installed"),
+                                ok: ly.installed
+                            )
+                            Text(ly.label)
+                                .font(.caption.weight(.semibold))
+                                .frame(width: 110, alignment: .leading)
+                            if let ver = ly.version, !ver.isEmpty {
+                                BadgeChip(text: ver, tint: .blue)
+                            }
+                            if let p = ly.path, !p.isEmpty {
+                                Text(p)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            } else if !ly.installed {
+                                Text(l10n.t("可在「图形转译层」一键下载安装", "Available in Graphics Layers"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+
+                HStack {
+                    Spacer()
+                    Button(l10n.t("前往管理图形转译层…", "Manage Graphics Layers…")) {
+                        service.navigateToLayers()
+                    }
+                    .controlSize(.small)
+                }
             }
             .padding(6)
             .frame(maxWidth: .infinity, alignment: .leading)

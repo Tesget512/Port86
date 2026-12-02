@@ -449,6 +449,30 @@ struct DoctorShaderCacheSummary: Codable {
     }
 }
 
+struct DoctorHostToolStatus: Codable, Identifiable, Equatable {
+    let name: String
+    let found: Bool
+    let path: String?
+    let installHint: String
+
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name, found, path
+        case installHint = "install_hint"
+    }
+}
+
+struct DoctorHostTools: Codable, Equatable {
+    let cabextract: DoctorHostToolStatus
+    let sevenzip: DoctorHostToolStatus
+    let winetricks: DoctorHostToolStatus
+
+    var all: [DoctorHostToolStatus] {
+        [cabextract, sevenzip, winetricks]
+    }
+}
+
 struct DoctorResponse: Codable {
     let toolVersion: String
     let airconvVersion: Int
@@ -456,6 +480,8 @@ struct DoctorResponse: Codable {
     let runtime: RuntimeSummary
     let crossover: CrossOverInfo
     let wineEngines: [WineEngineInfo]
+    let hostTools: DoctorHostTools?
+    let graphicsLayers: [GraphicsLayerStatus]
     let shaderCache: DoctorShaderCacheSummary
 
     enum CodingKeys: String, CodingKey {
@@ -465,6 +491,8 @@ struct DoctorResponse: Codable {
         case runtime
         case crossover
         case wineEngines = "wine_engines"
+        case hostTools = "host_tools"
+        case graphicsLayers = "graphics_layers"
         case shaderCache = "shader_cache"
     }
 
@@ -476,6 +504,8 @@ struct DoctorResponse: Codable {
         runtime = try c.decode(RuntimeSummary.self, forKey: .runtime)
         crossover = try c.decode(CrossOverInfo.self, forKey: .crossover)
         wineEngines = try c.decodeIfPresent([WineEngineInfo].self, forKey: .wineEngines) ?? []
+        hostTools = try c.decodeIfPresent(DoctorHostTools.self, forKey: .hostTools)
+        graphicsLayers = try c.decodeIfPresent([GraphicsLayerStatus].self, forKey: .graphicsLayers) ?? []
         shaderCache = try c.decode(DoctorShaderCacheSummary.self, forKey: .shaderCache)
     }
 }
@@ -560,6 +590,11 @@ struct LibraryItem: Codable, Identifiable, Equatable {
     var options: BottleOptions = BottleOptions()
     var noCache: Bool = false
     var profile: Bool = false
+    var dxvkHud: String = ""
+    var dxvkFrameRate: Int = 0
+    var dxvkDisableMetalArgBuffers: Bool = true
+    var dxmtHud: Bool = false
+    var preLaunchCommand: String = ""
     var linkedSourceFolder: String? = nil
     var createdAt: Date = Date()
     var lastLaunchedAt: Date? = nil
@@ -568,7 +603,9 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         case id, title, category, exePath, workingDir, arguments, iconPath
         case runnerMode, selectedBottle, wineRoot, winePrefix, graphicsBackend
         case locale, useChineseLocale, dllOverrides, virtualDesktopEnabled, virtualDesktopResolution
-        case customEnv, options, noCache, profile, linkedSourceFolder, createdAt, lastLaunchedAt
+        case customEnv, options, noCache, profile
+        case dxvkHud, dxvkFrameRate, dxvkDisableMetalArgBuffers, dxmtHud, preLaunchCommand
+        case linkedSourceFolder, createdAt, lastLaunchedAt
     }
 
     init(
@@ -592,6 +629,11 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         options: BottleOptions = BottleOptions(),
         noCache: Bool = false,
         profile: Bool = false,
+        dxvkHud: String = "",
+        dxvkFrameRate: Int = 0,
+        dxvkDisableMetalArgBuffers: Bool = true,
+        dxmtHud: Bool = false,
+        preLaunchCommand: String = "",
         linkedSourceFolder: String? = nil,
         createdAt: Date = Date(),
         lastLaunchedAt: Date? = nil
@@ -616,6 +658,11 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         self.options = options
         self.noCache = noCache
         self.profile = profile
+        self.dxvkHud = dxvkHud
+        self.dxvkFrameRate = dxvkFrameRate
+        self.dxvkDisableMetalArgBuffers = dxvkDisableMetalArgBuffers
+        self.dxmtHud = dxmtHud
+        self.preLaunchCommand = preLaunchCommand
         self.linkedSourceFolder = linkedSourceFolder
         self.createdAt = createdAt
         self.lastLaunchedAt = lastLaunchedAt
@@ -648,6 +695,11 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         options = try c.decodeIfPresent(BottleOptions.self, forKey: .options) ?? BottleOptions()
         noCache = try c.decodeIfPresent(Bool.self, forKey: .noCache) ?? false
         profile = try c.decodeIfPresent(Bool.self, forKey: .profile) ?? false
+        dxvkHud = try c.decodeIfPresent(String.self, forKey: .dxvkHud) ?? ""
+        dxvkFrameRate = try c.decodeIfPresent(Int.self, forKey: .dxvkFrameRate) ?? 0
+        dxvkDisableMetalArgBuffers = try c.decodeIfPresent(Bool.self, forKey: .dxvkDisableMetalArgBuffers) ?? true
+        dxmtHud = try c.decodeIfPresent(Bool.self, forKey: .dxmtHud) ?? false
+        preLaunchCommand = try c.decodeIfPresent(String.self, forKey: .preLaunchCommand) ?? ""
         linkedSourceFolder = try c.decodeIfPresent(String.self, forKey: .linkedSourceFolder)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         lastLaunchedAt = try c.decodeIfPresent(Date.self, forKey: .lastLaunchedAt)
@@ -675,6 +727,11 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         try c.encode(options, forKey: .options)
         try c.encode(noCache, forKey: .noCache)
         try c.encode(profile, forKey: .profile)
+        try c.encode(dxvkHud, forKey: .dxvkHud)
+        try c.encode(dxvkFrameRate, forKey: .dxvkFrameRate)
+        try c.encode(dxvkDisableMetalArgBuffers, forKey: .dxvkDisableMetalArgBuffers)
+        try c.encode(dxmtHud, forKey: .dxmtHud)
+        try c.encode(preLaunchCommand, forKey: .preLaunchCommand)
         try c.encodeIfPresent(linkedSourceFolder, forKey: .linkedSourceFolder)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encodeIfPresent(lastLaunchedAt, forKey: .lastLaunchedAt)
@@ -754,6 +811,80 @@ enum FontPolicyMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct AppRunSession: Identifiable, Equatable {
+    let id: UUID
+    var title: String
+    var isRunning: Bool
+    var startedAt: Date
+    var endedAt: Date?
+    var exitCode: Int32?
+    var log: String
+}
+
+enum PrefixWinverOption: String, CaseIterable, Identifiable {
+    case win11
+    case win10
+    case win81
+    case win7
+    case winxp
+
+    var id: String { rawValue }
+
+    @MainActor
+    func title(_ l10n: L10n) -> String {
+        switch self {
+        case .win11: return "Windows 11"
+        case .win10: return l10n.t("Windows 10（推荐）", "Windows 10 (Recommended)")
+        case .win81: return "Windows 8.1"
+        case .win7: return "Windows 7"
+        case .winxp: return "Windows XP"
+        }
+    }
+}
+
+struct PrefixDriveItem: Codable, Identifiable, Equatable {
+    let letter: String
+    let linkName: String
+    let target: String
+    let resolved: String
+    let isSymlink: Bool
+    let exists: Bool
+    let protected: Bool
+
+    var id: String { letter }
+
+    enum CodingKeys: String, CodingKey {
+        case letter, target, resolved, exists, protected
+        case linkName = "link_name"
+        case isSymlink = "is_symlink"
+    }
+}
+
+struct PrefixDrivesResponse: Codable {
+    let ok: Bool
+    let root: String
+    let zDriveEnabled: Bool
+    let drives: [PrefixDriveItem]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, root, drives
+        case zDriveEnabled = "z_drive_enabled"
+    }
+}
+
+struct PrefixCloneResponse: Codable {
+    let ok: Bool
+    let cowUsed: Bool
+    let source: String
+    let dest: String
+    let prefix: PrefixSummary?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, source, dest, prefix
+        case cowUsed = "cow_used"
+    }
+}
+
 struct PrefixSummary: Codable, Identifiable, Equatable {
     let name: String
     let path: String
@@ -764,6 +895,9 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
     let fontMode: String
     let fontSmooth: String
     let retinaMode: Bool
+    let winver: String
+    let zDriveEnabled: Bool
+    let drives: [PrefixDriveItem]
     let customFonts: [String]
     let dpi: Int
     let wineRoot: String?
@@ -773,6 +907,7 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
     var id: String { path }
     var resolvedFontMode: FontPolicyMode { FontPolicyMode.fromCLI(fontMode) }
     var resolvedFontSmooth: FontSmoothMode { FontSmoothMode(rawValue: fontSmooth) ?? .rgb }
+    var resolvedWinver: PrefixWinverOption { PrefixWinverOption(rawValue: winver) ?? .win10 }
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -784,6 +919,9 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
         case fontMode = "font_mode"
         case fontSmooth = "font_smooth"
         case retinaMode = "retina_mode"
+        case winver
+        case zDriveEnabled = "z_drive_enabled"
+        case drives
         case customFonts = "custom_fonts"
         case dpi
         case wineRoot = "wine_root"
@@ -802,6 +940,9 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
         fontMode = try c.decodeIfPresent(String.self, forKey: .fontMode) ?? "noto"
         fontSmooth = try c.decodeIfPresent(String.self, forKey: .fontSmooth) ?? "rgb"
         retinaMode = try c.decodeIfPresent(Bool.self, forKey: .retinaMode) ?? false
+        winver = try c.decodeIfPresent(String.self, forKey: .winver) ?? "win10"
+        zDriveEnabled = try c.decodeIfPresent(Bool.self, forKey: .zDriveEnabled) ?? true
+        drives = try c.decodeIfPresent([PrefixDriveItem].self, forKey: .drives) ?? []
         customFonts = try c.decodeIfPresent([String].self, forKey: .customFonts) ?? []
         dpi = try c.decodeIfPresent(Int.self, forKey: .dpi) ?? 96
         wineRoot = try c.decodeIfPresent(String.self, forKey: .wineRoot)

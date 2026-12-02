@@ -162,9 +162,14 @@ final class BackendService: ObservableObject {
     @Published var isBusy: Bool = false
     @Published var prefixTaskStatus: String = ""
     @Published var isInstallingApp: Bool = false
-    @Published var isGameRunning: Bool = false
-    @Published var runningItemID: UUID?
+    @Published var appSessions: [UUID: AppRunSession] = [:]
+    @Published var sessionOrder: [UUID] = []
+    @Published var activeLogFilterID: UUID? = nil
     @Published var lastLaunchedItem: LibraryItem?
+
+    @Published var winetricksStepIndex: Int = 0
+    @Published var winetricksStepTotal: Int = 0
+    @Published var winetricksCurrentVerb: String = ""
 
     @Published var detectedMissingVerbs: [MissingDllSuggestion] = []
     @Published var detectedLocaleEmulatorHint: Bool = false
@@ -176,9 +181,25 @@ final class BackendService: ObservableObject {
     @Published var resolvedRuntimePath: String = ""
     @Published var pendingIncomingURLs: [URL] = []
 
-    private var runningProcess: Process?
+    private var sessionProcesses: [UUID: Process] = [:]
     private var installerProcess: Process?
     private var installerCancelledByUser: Bool = false
+
+    var isGameRunning: Bool {
+        appSessions.values.contains(where: { $0.isRunning })
+    }
+
+    var runningSessionCount: Int {
+        appSessions.values.filter(\.isRunning).count
+    }
+
+    var orderedSessions: [AppRunSession] {
+        sessionOrder.compactMap { appSessions[$0] }
+    }
+
+    func isItemRunning(_ id: UUID) -> Bool {
+        appSessions[id]?.isRunning == true
+    }
 
     var detectedWineEngines: [WineEngineInfo] {
         if let engines = bottlesResponse?.wineEngines, !engines.isEmpty {
@@ -316,6 +337,37 @@ final class BackendService: ObservableObject {
         if !text.isEmpty {
             liveLog += text
             inspectLogChunk(text)
+        }
+    }
+
+    func appendSessionLog(itemID: UUID, text: String) {
+        guard !text.isEmpty else { return }
+        if var session = appSessions[itemID] {
+            session.log += text
+            appSessions[itemID] = session
+        }
+        appendLiveLog(text)
+    }
+
+    func clearLog(for sessionID: UUID?) {
+        if let sessionID {
+            if var session = appSessions[sessionID] {
+                session.log = ""
+                appSessions[sessionID] = session
+            }
+        } else {
+            liveLog = ""
+            detectedMissingVerbs = []
+            detectedLocaleEmulatorHint = false
+        }
+    }
+
+    func dismissFinishedSession(_ id: UUID) {
+        guard appSessions[id]?.isRunning != true else { return }
+        appSessions.removeValue(forKey: id)
+        sessionOrder.removeAll { $0 == id }
+        if activeLogFilterID == id {
+            activeLogFilterID = nil
         }
     }
 
@@ -966,9 +1018,151 @@ final class BackendService: ObservableObject {
         return res.exitCode == 0
     }
 
+    func applyWinver(
+        prefixPath: String?,
+        wineRoot: String?,
+        crossoverBottle: String?,
+        version: String
+    ) async -> Bool {
+        isBusy = true
+        lastError = nil
+        prefixTaskStatus = "Switching Windows version to \(version)..."
+        var args = ["prefix", "winver", "--version", version, "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+            if let wineRoot, !wineRoot.isEmpty {
+                args += ["--wine", wineRoot]
+            }
+        } else {
+            isBusy = false
+            prefixTaskStatus = ""
+            return false
+        }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        isBusy = false
+        prefixTaskStatus = ""
+        return res.exitCode == 0
+    }
+
+    func clonePrefix(sourcePath: String, newName: String) async -> Bool {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            lastError = "Clone name cannot be empty."
+            return false
+        }
+        isBusy = true
+        lastError = nil
+        prefixTaskStatus = "Cloning prefix via APFS CoW (\(clean))..."
+        let args = ["prefix", "clone", "--source", sourcePath, "--name", clean, "--json"]
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        var clonedDest: String?
+        if res.exitCode == 0,
+           let data = res.stdout.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(PrefixCloneResponse.self, from: data) {
+            clonedDest = decoded.dest
+        } else if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        if let clonedDest, prefixes.contains(where: { $0.path == clonedDest }) {
+            selectedPrefixPath = clonedDest
+        }
+        isBusy = false
+        prefixTaskStatus = ""
+        return res.exitCode == 0
+    }
+
+    func managePrefixDrives(
+        prefixPath: String,
+        setMapping: (letter: String, folderURL: URL)? = nil,
+        removeLetter: String? = nil,
+        zDrive: Bool? = nil
+    ) async -> Bool {
+        isBusy = true
+        lastError = nil
+        prefixTaskStatus = "Updating prefix drive letters..."
+        var args = ["prefix", "drives", "--prefix", prefixPath, "--json"]
+        if let setMapping {
+            args += ["--set", "\(setMapping.letter)=\(setMapping.folderURL.path)"]
+        }
+        if let removeLetter, !removeLetter.isEmpty {
+            args += ["--remove", removeLetter]
+        }
+        if let zDrive {
+            args += ["--z-drive", zDrive ? "on" : "off"]
+        }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        isBusy = false
+        prefixTaskStatus = ""
+        return res.exitCode == 0
+    }
+
     func runWinetricks(prefixPath: String, wineRoot: String?, preset: String?, verbs: [String], force: Bool = false) async -> Bool {
         isBusy = true
         lastError = nil
+        defer {
+            isBusy = false
+            prefixTaskStatus = ""
+            winetricksStepIndex = 0
+            winetricksStepTotal = 0
+            winetricksCurrentVerb = ""
+        }
+
+        if (preset == nil || preset?.isEmpty == true) && verbs.count > 1 {
+            winetricksStepTotal = verbs.count
+            for (idx, verb) in verbs.enumerated() {
+                winetricksStepIndex = idx + 1
+                winetricksCurrentVerb = verb
+                prefixTaskStatus = "Winetricks (\(idx + 1)/\(verbs.count)): \(verb)..."
+                var args = ["prefix", "winetricks", "--prefix", prefixPath, "--json"]
+                if let wineRoot, !wineRoot.isEmpty {
+                    args += ["--wine", wineRoot]
+                }
+                args += ["--verbs", verb]
+                if force { args.append("--force") }
+                appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+                let res = await runCLIStreaming(arguments: args)
+                if !res.stdout.isEmpty { appendConsole(res.stdout) }
+                if res.exitCode != 0 {
+                    if let data = res.stdout.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let missingDep = obj["missing_dependency"] as? String,
+                       missingDep == "cabextract" {
+                        let hint = (obj["install_hint"] as? String) ?? "brew install cabextract"
+                        lastError = "Winetricks 缺少 cabextract 依赖。请在终端执行：\(hint)"
+                    } else {
+                        lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    await refreshPrefixes()
+                    return false
+                }
+            }
+            await refreshPrefixes()
+            return true
+        }
+
+        winetricksStepTotal = verbs.isEmpty ? 0 : 1
+        winetricksStepIndex = verbs.isEmpty ? 0 : 1
+        winetricksCurrentVerb = verbs.first ?? (preset ?? "")
         prefixTaskStatus = "Preparing winetricks..."
         var args = ["prefix", "winetricks", "--prefix", prefixPath, "--json"]
         if let wineRoot, !wineRoot.isEmpty {
@@ -999,8 +1193,6 @@ final class BackendService: ObservableObject {
             }
         }
         await refreshPrefixes()
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
@@ -1911,14 +2103,34 @@ final class BackendService: ObservableObject {
                 args += ["--virtual-desktop", res]
             }
         }
-        for key in item.customEnv.keys.sorted() {
-            if let val = item.customEnv[key], !key.isEmpty {
+        var mergedEnv = item.customEnv
+        if item.graphicsBackend == .dxvk {
+            if mergedEnv["MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS"] == nil {
+                mergedEnv["MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS"] = item.dxvkDisableMetalArgBuffers ? "0" : "1"
+            }
+            let hud = item.dxvkHud.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !hud.isEmpty && mergedEnv["DXVK_HUD"] == nil {
+                mergedEnv["DXVK_HUD"] = hud
+            }
+            if item.dxvkFrameRate > 0 && mergedEnv["DXVK_FRAME_RATE"] == nil {
+                mergedEnv["DXVK_FRAME_RATE"] = "\(item.dxvkFrameRate)"
+            }
+        } else if item.graphicsBackend == .dxmt {
+            if item.dxmtHud && mergedEnv["DXMT_HUD"] == nil {
+                mergedEnv["DXMT_HUD"] = "1"
+            }
+        }
+        for key in mergedEnv.keys.sorted() {
+            if let val = mergedEnv[key], !key.isEmpty {
                 args += ["--env", "\(key)=\(val)"]
             }
         }
 
         if dryRun { args.append("--dry-run") }
         var effectiveOpts = item.options
+        if item.graphicsBackend == .dxmt && item.dxmtHud {
+            effectiveOpts.hud = true
+        }
         if item.noCache { effectiveOpts.cacheDir = "" }
         args.append(contentsOf: optionArguments(from: effectiveOpts, includeClearDirs: false))
         if item.noCache { args.append("--no-cache") }
@@ -1930,7 +2142,7 @@ final class BackendService: ObservableObject {
     }
 
     func launchLibraryItem(_ item: LibraryItem, store: LibraryStore) {
-        guard !isGameRunning else { return }
+        guard !isItemRunning(item.id) else { return }
         guard !cliScriptPath.isEmpty else {
             lastError = "gptk-x86 CLI script not found."
             return
@@ -1940,12 +2152,101 @@ final class BackendService: ObservableObject {
         lastError = nil
         detectedMissingVerbs = []
         detectedLocaleEmulatorHint = false
-        liveLog = "$ gptk-x86 " + args.joined(separator: " ") + "\n"
-        isGameRunning = true
-        runningItemID = item.id
-        lastLaunchedItem = item
-        store.markLaunched(id: item.id)
 
+        let itemID = item.id
+        let preCmd = item.preLaunchCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        let header = "$ gptk-x86 " + args.joined(separator: " ") + "\n"
+        appSessions[itemID] = AppRunSession(
+            id: itemID,
+            title: item.title,
+            isRunning: true,
+            startedAt: Date(),
+            endedAt: nil,
+            exitCode: nil,
+            log: header
+        )
+        sessionOrder.removeAll { $0 == itemID }
+        sessionOrder.insert(itemID, at: 0)
+        activeLogFilterID = itemID
+        appendLiveLog("\n=== [\(item.title)] ===\n\(header)")
+        lastLaunchedItem = item
+        store.markLaunched(id: itemID)
+
+        if preCmd.isEmpty {
+            spawnWineProcess(itemID: itemID, args: args)
+        } else {
+            appendSessionLog(itemID: itemID, text: "[pre-launch] \(preCmd)\n")
+            let cliEnv = buildCLIEnvironment()
+            Task { @MainActor in
+                let preRes = await runPreLaunchCommand(preCmd, env: cliEnv, itemID: itemID)
+                if preRes.exitCode != 0 {
+                    self.appendSessionLog(itemID: itemID, text: "\n[pre-launch exited with code \(preRes.exitCode)]\n")
+                    if var s = self.appSessions[itemID] {
+                        s.isRunning = false
+                        s.endedAt = Date()
+                        s.exitCode = preRes.exitCode
+                        self.appSessions[itemID] = s
+                    }
+                    self.lastError = "Pre-launch command failed (exit \(preRes.exitCode))."
+                    return
+                }
+                guard self.appSessions[itemID]?.isRunning == true else { return }
+                self.spawnWineProcess(itemID: itemID, args: args)
+            }
+        }
+    }
+
+    private func runPreLaunchCommand(_ command: String, env: [String: String], itemID: UUID) async -> CLIResult {
+        await withCheckedContinuation { cont in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            proc.arguments = ["-lc", command]
+            proc.environment = env
+
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+
+            let state = StreamCaptureState()
+            outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil; return }
+                state.appendOut(data)
+                if let text = String(data: data, encoding: .utf8) {
+                    DispatchQueue.main.async { self?.appendSessionLog(itemID: itemID, text: text) }
+                }
+            }
+            errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil; return }
+                state.appendErr(data)
+                if let text = String(data: data, encoding: .utf8) {
+                    DispatchQueue.main.async { self?.appendSessionLog(itemID: itemID, text: text) }
+                }
+            }
+            proc.terminationHandler = { terminated in
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                let remOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let remErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+                let res = state.finish(remOut: remOut, remErr: remErr)
+                if res.shouldResume {
+                    cont.resume(returning: CLIResult(exitCode: terminated.terminationStatus, stdout: res.outStr, stderr: res.errStr))
+                }
+            }
+            do {
+                try proc.run()
+                self.sessionProcesses[itemID] = proc
+            } catch {
+                if state.claimResume() {
+                    cont.resume(returning: CLIResult(exitCode: 127, stdout: "", stderr: error.localizedDescription))
+                }
+            }
+        }
+    }
+
+    private func spawnWineProcess(itemID: UUID, args: [String]) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = [cliScriptPath] + args
@@ -1960,14 +2261,14 @@ final class BackendService: ObservableObject {
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
             if let text = String(data: data, encoding: .utf8) {
-                DispatchQueue.main.async { self?.appendLiveLog(text) }
+                DispatchQueue.main.async { self?.appendSessionLog(itemID: itemID, text: text) }
             }
         }
         errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
             if let text = String(data: data, encoding: .utf8) {
-                DispatchQueue.main.async { self?.appendLiveLog(text) }
+                DispatchQueue.main.async { self?.appendSessionLog(itemID: itemID, text: text) }
             }
         }
 
@@ -1975,30 +2276,67 @@ final class BackendService: ObservableObject {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
             DispatchQueue.main.async {
-                self?.appendLiveLog("\n[process exited with code \(terminated.terminationStatus)]\n")
-                self?.isGameRunning = false
-                self?.runningItemID = nil
-                self?.runningProcess = nil
+                guard let self else { return }
+                self.appendSessionLog(itemID: itemID, text: "\n[process exited with code \(terminated.terminationStatus)]\n")
+                if var session = self.appSessions[itemID] {
+                    session.isRunning = false
+                    session.endedAt = Date()
+                    session.exitCode = terminated.terminationStatus
+                    self.appSessions[itemID] = session
+                }
+                self.sessionProcesses.removeValue(forKey: itemID)
             }
         }
 
         do {
             try proc.run()
-            runningProcess = proc
+            sessionProcesses[itemID] = proc
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
-            isGameRunning = false
-            runningItemID = nil
-            runningProcess = nil
+            if var session = appSessions[itemID] {
+                session.isRunning = false
+                session.endedAt = Date()
+                session.exitCode = 127
+                appSessions[itemID] = session
+            }
+            sessionProcesses.removeValue(forKey: itemID)
             lastError = error.localizedDescription
-            appendLiveLog("Launch error: \(error.localizedDescription)\n")
+            appendSessionLog(itemID: itemID, text: "Launch error: \(error.localizedDescription)\n")
         }
     }
 
-    func forceStopLibraryItem(_ item: LibraryItem?) async {
-        runningProcess?.terminate()
-        if let item {
+    func forceStopLibraryItem(_ item: LibraryItem?, killWineserver: Bool = false) async {
+        let targetID = item?.id
+        if let targetID, let proc = sessionProcesses[targetID] {
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                _ = await runExecutableDirect(path: "/usr/bin/pkill", arguments: ["-TERM", "-P", "\(pid)"])
+            }
+            proc.terminate()
+            if var session = appSessions[targetID] {
+                session.isRunning = false
+                session.endedAt = Date()
+                appSessions[targetID] = session
+            }
+            sessionProcesses.removeValue(forKey: targetID)
+        } else if item == nil {
+            for (sid, proc) in sessionProcesses {
+                let pid = proc.processIdentifier
+                if pid > 0 {
+                    _ = await runExecutableDirect(path: "/usr/bin/pkill", arguments: ["-TERM", "-P", "\(pid)"])
+                }
+                proc.terminate()
+                if var session = appSessions[sid] {
+                    session.isRunning = false
+                    session.endedAt = Date()
+                    appSessions[sid] = session
+                }
+            }
+            sessionProcesses.removeAll()
+        }
+
+        if killWineserver, let item {
             switch item.runnerMode {
             case .crossoverBottle:
                 await launchPrefixTool(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, tool: "kill")
@@ -2006,6 +2344,134 @@ final class BackendService: ObservableObject {
                 await launchPrefixTool(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, tool: "kill")
             }
         }
+    }
+
+    private func shellQuote(_ arg: String) -> String {
+        if arg.isEmpty { return "''" }
+        return "'" + arg.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }
+
+    func exportAppShortcut(for item: LibraryItem, destinationAppURL: URL) async -> Result<URL, Error> {
+        guard let args = buildRunArguments(item: item, dryRun: false) else {
+            return .failure(NSError(domain: "Port86Export", code: 1, userInfo: [NSLocalizedDescriptionKey: lastError ?? "Invalid app configuration."]))
+        }
+        let fm = FileManager.default
+        let targetURL = destinationAppURL.pathExtension.lowercased() == "app"
+            ? destinationAppURL
+            : destinationAppURL.appendingPathExtension("app")
+        let contentsURL = targetURL.appendingPathComponent("Contents", isDirectory: true)
+        let macOSURL = contentsURL.appendingPathComponent("MacOS", isDirectory: true)
+        let resURL = contentsURL.appendingPathComponent("Resources", isDirectory: true)
+
+        do {
+            if fm.fileExists(atPath: targetURL.path) {
+                try fm.removeItem(at: targetURL)
+            }
+            try fm.createDirectory(at: macOSURL, withIntermediateDirectories: true)
+            try fm.createDirectory(at: resURL, withIntermediateDirectories: true)
+
+            let shortID = String(item.id.uuidString.prefix(8)).lowercased()
+            let plist: [String: Any] = [
+                "CFBundleDevelopmentRegion": "en",
+                "CFBundleExecutable": "launcher",
+                "CFBundleIconFile": "AppIcon",
+                "CFBundleIdentifier": "com.tesget512.port86.shortcut.\(shortID)",
+                "CFBundleInfoDictionaryVersion": "6.0",
+                "CFBundleName": item.title,
+                "CFBundleDisplayName": item.title,
+                "CFBundlePackageType": "APPL",
+                "CFBundleShortVersionString": "1.0",
+                "CFBundleVersion": "1",
+                "NSHighResolutionCapable": true,
+            ]
+            let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try plistData.write(to: contentsURL.appendingPathComponent("Info.plist"))
+
+            let bundledCLI = "/Applications/Port86.app/Contents/Resources/bin/gptk-x86"
+            let bundledRuntime = "/Applications/Port86.app/Contents/Resources/runtime"
+            let cliFallback = cliScriptPath
+            let runtimeFallback = resolvedRuntimePath
+            let preCmd = item.preLaunchCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+            let preLine = preCmd.isEmpty ? "" : "/bin/zsh -lc \(shellQuote(preCmd)) || exit $?\n"
+            let argString = args.map(shellQuote).joined(separator: " ")
+
+            let script = """
+            #!/bin/zsh
+            set -e
+            export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+            CLI=""
+            for cand in \(shellQuote(bundledCLI)) \(shellQuote(cliFallback)) "/usr/local/bin/gptk-x86" "/opt/homebrew/bin/gptk-x86"; do
+              if [ -n "$cand" ] && [ -x "$cand" ]; then
+                CLI="$cand"
+                break
+              fi
+            done
+            if [ -z "$CLI" ]; then
+              /usr/bin/osascript -e 'display alert "Port86 快捷方式错误" message "未找到 gptk-x86 CLI。请确认 Port86.app 位于 /Applications/Port86.app。" as critical'
+              exit 1
+            fi
+            for rt in \(shellQuote(bundledRuntime)) \(shellQuote(runtimeFallback)); do
+              if [ -n "$rt" ] && [ -d "$rt/x86_64-windows" ]; then
+                export GPTK_X86_RUNTIME_DIR="$rt"
+                break
+              fi
+            done
+            \(preLine)exec /usr/bin/python3 "$CLI" \(argString)
+            """
+            let launcherURL = macOSURL.appendingPathComponent("launcher")
+            try script.write(to: launcherURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcherURL.path)
+
+            let icnsDest = resURL.appendingPathComponent("AppIcon.icns")
+            await generateIcnsIcon(fromPath: item.iconPath, to: icnsDest)
+            if !fm.fileExists(atPath: icnsDest.path),
+               let appIcon = Bundle.main.resourceURL?.appendingPathComponent("AppIcon.icns"),
+               fm.fileExists(atPath: appIcon.path) {
+                try? fm.copyItem(at: appIcon, to: icnsDest)
+            }
+
+            _ = await runExecutableDirect(path: "/usr/bin/codesign", arguments: ["--force", "--deep", "-s", "-", targetURL.path])
+            return .success(targetURL)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func generateIcnsIcon(fromPath rawPath: String, to icnsURL: URL) async {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fm = FileManager.default
+        guard !trimmed.isEmpty, fm.fileExists(atPath: trimmed) else { return }
+        if trimmed.lowercased().hasSuffix(".icns") {
+            try? fm.copyItem(atPath: trimmed, toPath: icnsURL.path)
+            return
+        }
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("port86-iconset-\(UUID().uuidString)", isDirectory: true)
+        let iconsetDir = tmpDir.appendingPathComponent("AppIcon.iconset", isDirectory: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+        try? fm.createDirectory(at: iconsetDir, withIntermediateDirectories: true)
+
+        let sizes: [(Int, String)] = [
+            (16, "icon_16x16.png"),
+            (32, "icon_16x16@2x.png"),
+            (32, "icon_32x32.png"),
+            (64, "icon_32x32@2x.png"),
+            (128, "icon_128x128.png"),
+            (256, "icon_128x128@2x.png"),
+            (256, "icon_256x256.png"),
+            (512, "icon_256x256@2x.png"),
+            (512, "icon_512x512.png"),
+        ]
+        for (px, filename) in sizes {
+            let out = iconsetDir.appendingPathComponent(filename)
+            _ = await runExecutableDirect(
+                path: "/usr/bin/sips",
+                arguments: ["-s", "format", "png", "-z", "\(px)", "\(px)", trimmed, "--out", out.path]
+            )
+        }
+        _ = await runExecutableDirect(
+            path: "/usr/bin/iconutil",
+            arguments: ["-c", "icns", iconsetDir.path, "-o", icnsURL.path]
+        )
     }
 
     func revealItemDirectory(_ item: LibraryItem) {
