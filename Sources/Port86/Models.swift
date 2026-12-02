@@ -31,7 +31,8 @@ enum PatcherTab: String, CaseIterable, Identifiable {
 enum EngineSection: Int, CaseIterable, Identifiable {
     case prefixes = 0
     case engines = 1
-    case crossover = 2
+    case layers = 2
+    case crossover = 3
     var id: Int { rawValue }
 }
 
@@ -90,15 +91,37 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
 
 enum GraphicsBackend: String, Codable, CaseIterable, Identifiable {
     case d3dmetal
+    case dxvk
+    case dxmt
     case wineNative = "wine"
 
     var id: String { rawValue }
+
+    var requiresExternalLayer: Bool {
+        self == .dxvk || self == .dxmt
+    }
 
     @MainActor
     func title(_ l10n: L10n) -> String {
         switch self {
         case .d3dmetal: return "D3DMetal-x86"
-        case .wineNative: return l10n.t("Wine 原生渲染", "Wine Native")
+        case .dxvk: return "DXVK-macOS"
+        case .dxmt: return "DXMT"
+        case .wineNative: return l10n.t("Wine 原生渲染", "WineD3D")
+        }
+    }
+
+    @MainActor
+    func shortDescription(_ l10n: L10n) -> String {
+        switch self {
+        case .d3dmetal:
+            return l10n.t("主力 · DX10/11/12 → Metal 3", "Primary · DX10/11/12 → Metal 3")
+        case .dxvk:
+            return l10n.t("DX10/11 → Vulkan → MoltenVK（自动关闭 Argument Buffers）", "DX10/11 → Vulkan → MoltenVK (Argument Buffers off)")
+        case .dxmt:
+            return l10n.t("实验性 Intel Mac · DX10/11 → 原生 Metal", "Experimental Intel · DX10/11 → Native Metal")
+        case .wineNative:
+            return l10n.t("WineD3D · 2D 软件 / 视觉小说兜底", "WineD3D · 2D Apps / Visual Novel Fallback")
         }
     }
 }
@@ -1006,6 +1029,54 @@ struct GcenxRelease: Codable, Identifiable, Equatable {
         case prerelease
         case publishedAt = "published_at"
         case assets
+    }
+}
+
+struct GraphicsLayerStatus: Codable, Identifiable, Equatable {
+    let kind: String
+    let label: String
+    let repo: String?
+    let path: String?
+    let installed: Bool
+    let builtin: Bool
+    let version: String?
+    let installedAt: Int?
+    let sourceUrl: String?
+    let hasI386: Bool
+    let errors: [String]
+
+    var id: String { kind }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, label, repo, path, installed, builtin, version, errors
+        case installedAt = "installed_at"
+        case sourceUrl = "source_url"
+        case hasI386 = "has_i386"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? kind
+        repo = try c.decodeIfPresent(String.self, forKey: .repo)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        installed = try c.decodeIfPresent(Bool.self, forKey: .installed) ?? false
+        builtin = try c.decodeIfPresent(Bool.self, forKey: .builtin) ?? false
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        installedAt = try c.decodeIfPresent(Int.self, forKey: .installedAt)
+        sourceUrl = try c.decodeIfPresent(String.self, forKey: .sourceUrl)
+        hasI386 = try c.decodeIfPresent(Bool.self, forKey: .hasI386) ?? false
+        errors = try c.decodeIfPresent([String].self, forKey: .errors) ?? []
+    }
+}
+
+struct GraphicsLayersListResponse: Codable {
+    let layersDir: String
+    let layers: [GraphicsLayerStatus]
+
+    enum CodingKeys: String, CodingKey {
+        case layersDir = "layers_dir"
+        case layers
     }
 }
 

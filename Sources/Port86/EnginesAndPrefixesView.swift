@@ -42,6 +42,8 @@ struct EnginesAndPrefixesView: View {
                 prefixesBody
             case .engines:
                 enginesBody
+            case .layers:
+                layersBody
             case .crossover:
                 BottlesView(service: service)
             }
@@ -50,6 +52,9 @@ struct EnginesAndPrefixesView: View {
             if let req = service.requestedEngineSection {
                 section = req
                 service.requestedEngineSection = nil
+            }
+            if section == .layers || service.graphicsLayers.isEmpty {
+                Task { await service.refreshLayers() }
             }
             if let p = selectedPrefix {
                 selectedDPI = p.dpi
@@ -61,6 +66,11 @@ struct EnginesAndPrefixesView: View {
             if let req {
                 section = req
                 service.requestedEngineSection = nil
+            }
+        }
+        .onChange(of: section) { _, newSec in
+            if newSec == .layers {
+                Task { await service.refreshLayers() }
             }
         }
         .sheet(isPresented: $showCreatePrefix) {
@@ -98,12 +108,13 @@ struct EnginesAndPrefixesView: View {
         HStack(spacing: 10) {
             Picker("", selection: $section) {
                 Text(l10n.t("独立 Wine 容器", "Wine Prefixes")).tag(EngineSection.prefixes)
-                Text(l10n.t("Wine 引擎管理 (Gcenx)", "Wine Engines (Gcenx)")).tag(EngineSection.engines)
-                Text(l10n.t("CrossOver 隔离补丁", "CrossOver Bottles")).tag(EngineSection.crossover)
+                Text(l10n.t("Wine 引擎管理", "Wine Engines")).tag(EngineSection.engines)
+                Text(l10n.t("图形转译层", "Graphics Layers")).tag(EngineSection.layers)
+                Text(l10n.t("CrossOver 补丁", "CrossOver")).tag(EngineSection.crossover)
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(maxWidth: 480)
+            .frame(maxWidth: 620)
 
             Spacer()
 
@@ -130,6 +141,24 @@ struct EnginesAndPrefixesView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(service.isFetchingReleases)
+            } else if section == .layers {
+                Button {
+                    Task { await service.refreshLayers() }
+                } label: {
+                    Label(l10n.t("刷新状态", "Refresh"), systemImage: "arrow.clockwise")
+                }
+                .controlSize(.small)
+                Button {
+                    Task {
+                        await service.fetchLayerReleases(kind: "dxvk")
+                        await service.fetchLayerReleases(kind: "dxmt")
+                    }
+                } label: {
+                    Label(l10n.t("拉取全部 Releases", "Fetch All Releases"), systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(service.isFetchingLayerReleases)
             }
         }
         .padding(.horizontal, 14)
@@ -719,6 +748,239 @@ struct EnginesAndPrefixesView: View {
                 }
             }
             .padding(14)
+        }
+    }
+
+    private var layersBody: some View {
+        let d3d = service.graphicsLayers.first(where: { $0.kind == "d3dmetal" })
+        let dxvk = service.graphicsLayers.first(where: { $0.kind == "dxvk" })
+        let dxmt = service.graphicsLayers.first(where: { $0.kind == "dxmt" })
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(l10n.t(
+                    "第三方图形转译层独立存放在 ~/Library/Application Support/Port86/Layers/{dxvk,dxmt}/，运行时通过独立 Wine 覆盖层挂载，绝不覆盖容器 system32 或与内置 D3DMetal-x86 互相污染。",
+                    "Third-party graphics translation layers live strictly isolated under ~/Library/Application Support/Port86/Layers/{dxvk,dxmt}/ and mount via dedicated Wine overlays without touching prefix system32 or D3DMetal-x86."
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                if service.isInstallingLayer {
+                    let layerTitle = service.activeLayerKind == "dxvk" ? "DXVK-macOS" : (service.activeLayerKind == "dxmt" ? "DXMT" : service.activeLayerKind)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: service.layerDownloadPhase == "extracting" ? "archivebox.fill" : "arrow.down.circle.fill")
+                                .foregroundStyle(Color.accentColor)
+                            Text(service.layerDownloadPhase == "extracting"
+                                 ? l10n.t("正在解压并校验 \(layerTitle)…", "Extracting & Verifying \(layerTitle)…")
+                                 : l10n.t("正在下载 \(layerTitle)…", "Downloading \(layerTitle)…"))
+                                .font(.caption.bold())
+                            Spacer()
+                            Text(service.layerDownloadStatusText)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        if service.layerDownloadPhase == "downloading" {
+                            ProgressView(value: service.layerDownloadProgress, total: 1.0)
+                                .progressViewStyle(.linear)
+                        } else {
+                            ProgressView()
+                                .progressViewStyle(.linear)
+                        }
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.10)))
+                }
+
+                GroupBox(l10n.t("1. D3DMetal-x86（主力 · DX10/11/12 → Metal 3）", "1. D3DMetal-x86 (Primary · DX10/11/12 → Metal 3)")) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text("D3DMetal-x86")
+                                    .font(.subheadline.weight(.semibold))
+                                let ok = d3d?.installed ?? !service.resolvedRuntimePath.isEmpty
+                                BadgeChip(
+                                    text: ok ? l10n.t("已内置可用", "Built-in Ready") : l10n.t("未检测到", "Not Found"),
+                                    tint: ok ? .green : .orange
+                                )
+                            }
+                            Text(l10n.t(
+                                "Mullion 自研 Direct-to-Metal 运行时，支持 Direct3D 10/11/12 与 DXGI，默认推荐用于 3D 游戏与现代软件。",
+                                "Mullion Direct-to-Metal runtime for Direct3D 10/11/12 & DXGI. Recommended default for 3D games and modern apps."
+                            ))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            let rtPath = d3d?.path ?? service.resolvedRuntimePath
+                            if !rtPath.isEmpty {
+                                Text(rtPath)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        Spacer()
+                        let rtPath = d3d?.path ?? service.resolvedRuntimePath
+                        if !rtPath.isEmpty {
+                            Button(l10n.t("在 Finder 打开", "Reveal")) {
+                                service.revealInFinder(path: rtPath)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                thirdPartyLayerGroup(
+                    kind: "dxvk",
+                    title: l10n.t("2. DXVK-macOS（DX10/11 → Vulkan → MoltenVK）", "2. DXVK-macOS (DX10/11 → Vulkan → MoltenVK)"),
+                    subtitle: l10n.t(
+                        "仓库：Gcenx/DXVK-macOS。仅需内置 Wine 引擎自带的 MoltenVK/Vulkan 即可运行 DX10/11。Port86 运行时自动设置 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 避免 Intel+AMD GPU 掉帧，并在开启 HUD 时启用 DXVK_HUD=fps,devinfo。",
+                        "Repo: Gcenx/DXVK-macOS. Translates DX10/11 via MoltenVK. Port86 automatically sets MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 to avoid Intel+AMD frame-pacing stalls and DXVK_HUD=fps,devinfo when HUD is enabled."
+                    ),
+                    status: dxvk,
+                    releases: service.dxvkReleases
+                )
+
+                thirdPartyLayerGroup(
+                    kind: "dxmt",
+                    title: l10n.t("3. DXMT（实验性 Intel Mac · DX10/11 → 原生 Metal）", "3. DXMT (Experimental Intel Mac · DX10/11 → Native Metal)"),
+                    subtitle: l10n.t(
+                        "仓库：3Shain/dxmt（v0.72+ 实验性支持 Intel Mac）。通过完全隔离的覆盖层挂载 dxmt 自带 winemetal.so 与 DLL，与 D3DMetal-x86 互不冲突；开启 HUD 时同时使用 Metal Performance HUD。",
+                        "Repo: 3Shain/dxmt (v0.72+ experimental Intel Mac support). Mounts its own winemetal.so and builtin DLLs inside an isolated overlay without touching D3DMetal-x86."
+                    ),
+                    status: dxmt,
+                    releases: service.dxmtReleases
+                )
+            }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private func thirdPartyLayerGroup(
+        kind: String,
+        title: String,
+        subtitle: String,
+        status: GraphicsLayerStatus?,
+        releases: [GcenxRelease]
+    ) -> some View {
+        let installed = status?.installed ?? false
+        let installPath = status?.path ?? service.defaultLayersRoot.appendingPathComponent(kind).path
+
+        GroupBox(title) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            BadgeChip(
+                                text: installed ? l10n.t("已安装", "Installed") : l10n.t("未安装", "Not Installed"),
+                                tint: installed ? .green : .secondary
+                            )
+                            if installed, let ver = status?.version, !ver.isEmpty {
+                                BadgeChip(text: ver, tint: .blue)
+                            }
+                            if installed, status?.hasI386 == true {
+                                BadgeChip(text: l10n.t("32+64位", "32+64-bit"), tint: .teal)
+                            }
+                        }
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(installPath)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Button {
+                                Task { await service.fetchLayerReleases(kind: kind) }
+                            } label: {
+                                Label(l10n.t("拉取 Releases", "Fetch Releases"), systemImage: "arrow.down.circle")
+                            }
+                            .controlSize(.small)
+                            .disabled(service.isFetchingLayerReleases)
+
+                            Button {
+                                importLocalLayerPrompt(kind: kind)
+                            } label: {
+                                Label(l10n.t("本地导入…", "Import Local…"), systemImage: "folder.badge.plus")
+                            }
+                            .controlSize(.small)
+                            .disabled(service.isInstallingLayer)
+                        }
+                        if installed {
+                            HStack(spacing: 6) {
+                                Button(l10n.t("在 Finder 打开", "Reveal")) {
+                                    service.revealInFinder(path: installPath)
+                                }
+                                .controlSize(.small)
+
+                                Button(l10n.t("移除", "Remove"), role: .destructive) {
+                                    Task { _ = await service.removeLayer(kind: kind) }
+                                }
+                                .controlSize(.small)
+                                .disabled(service.isInstallingLayer)
+                            }
+                        }
+                    }
+                }
+
+                if !releases.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(l10n.t("GitHub Releases (*-builtin)", "GitHub Releases (*-builtin)"))
+                            .font(.caption.bold())
+                        ForEach(releases.prefix(5)) { rel in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(rel.name.isEmpty ? rel.tagName : rel.name) (\(rel.tagName))")
+                                    .font(.caption.weight(.semibold))
+                                ForEach(rel.assets) { asset in
+                                    HStack {
+                                        Text("\(asset.name) · \(formatByteCount(asset.size))")
+                                            .font(.caption2.monospaced())
+                                        Spacer()
+                                        Button(l10n.t("下载并安装", "Download & Install")) {
+                                            Task { _ = await service.downloadAndInstallLayer(kind: kind, asset: asset, tagName: rel.tagName) }
+                                        }
+                                        .controlSize(.mini)
+                                        .disabled(service.isInstallingLayer)
+                                    }
+                                }
+                            }
+                            if rel.id != releases.prefix(5).last?.id {
+                                Divider()
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private func importLocalLayerPrompt(kind: String) {
+        let p = NSOpenPanel()
+        p.canChooseFiles = true
+        p.canChooseDirectories = true
+        p.allowsMultipleSelection = false
+        p.allowedContentTypes = [
+            UTType(filenameExtension: "gz") ?? .data,
+            UTType(filenameExtension: "xz") ?? .data,
+            UTType(filenameExtension: "tgz") ?? .data,
+            UTType(filenameExtension: "tar") ?? .data,
+            .folder,
+        ]
+        p.message = l10n.t(
+            "选择 *-builtin.tar.gz / .tar.xz 压缩包或已解压的目录（需含 x86_64-windows/*.dll）",
+            "Choose a *-builtin.tar.gz/.tar.xz archive or extracted folder containing x86_64-windows/*.dll"
+        )
+        if p.runModal() == .OK, let u = p.url {
+            Task { _ = await service.importLocalLayer(kind: kind, url: u) }
         }
     }
 

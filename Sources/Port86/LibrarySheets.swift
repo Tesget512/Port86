@@ -2,6 +2,70 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct GraphicsBackendPickerView: View {
+    @Binding var selection: GraphicsBackend
+    let runnerMode: LaunchTargetMode
+    @ObservedObject var service: BackendService
+    let onNavigateToLayers: () -> Void
+
+    @EnvironmentObject var l10n: L10n
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("", selection: $selection) {
+                ForEach(GraphicsBackend.allCases) { b in
+                    Text(b.title(l10n)).tag(b)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+
+            Text(selection.shortDescription(l10n))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            if runnerMode == .crossoverBottle && selection.requiresExternalLayer {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(l10n.t(
+                        "\(selection.title(l10n)) 隔离层仅支持「独立 Wine 引擎」模式；CrossOver 容器请使用 D3DMetal-x86 或 Wine 原生。",
+                        "\(selection.title(l10n)) isolated layers require Standalone Wine mode; CrossOver bottles should use D3DMetal-x86 or WineD3D."
+                    ))
+                    .font(.caption2)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.12)))
+            } else if selection.requiresExternalLayer && !service.isLayerInstalled(selection) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(.orange)
+                    Text(l10n.t(
+                        "尚未下载安装 \(selection.title(l10n)) 转译层。",
+                        "\(selection.title(l10n)) translation layer is not installed yet."
+                    ))
+                    .font(.caption2)
+                    Spacer()
+                    Button(l10n.t("前往下载安装…", "Download & Install…")) {
+                        service.navigateToLayers()
+                        onNavigateToLayers()
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.12)))
+            }
+        }
+        .task {
+            if service.graphicsLayers.isEmpty {
+                await service.refreshLayers()
+            }
+        }
+    }
+}
+
 struct InstallExecutableSheet: View {
     @ObservedObject var service: BackendService
     @ObservedObject var store: LibraryStore
@@ -239,18 +303,24 @@ struct InstallExecutableSheet: View {
                         TextField("App Name", text: $customTitle).textFieldStyle(.roundedBorder)
                     }
                 }
-                HStack(spacing: 16) {
-                    Picker(l10n.t("分类：", "Category:"), selection: $category) {
+                HStack(spacing: 12) {
+                    Text(l10n.t("分类：", "Category:")).font(.caption).frame(width: 82, alignment: .leading)
+                    Picker("", selection: $category) {
                         ForEach(AppCategory.allCases) { c in Text(c.title(l10n)).tag(c) }
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 240)
-
-                    Picker(l10n.t("图形：", "Backend:"), selection: $backend) {
-                        ForEach(GraphicsBackend.allCases) { b in Text(b.title(l10n)).tag(b) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 280)
+                    .frame(width: 220)
+                    Spacer()
+                }
+                HStack(alignment: .top, spacing: 12) {
+                    Text(l10n.t("图形渲染：", "Graphics:")).font(.caption).frame(width: 82, alignment: .leading).padding(.top, 4)
+                    GraphicsBackendPickerView(
+                        selection: $backend,
+                        runnerMode: mode,
+                        service: service,
+                        onNavigateToLayers: { dismiss() }
+                    )
                 }
                 Picker(l10n.t("区域设置 (Locale)：", "Locale:"), selection: $localeCode) {
                     ForEach(AppLocaleOption.all) { opt in
@@ -748,18 +818,24 @@ struct ImportFolderSheet: View {
                                 }
                             }
 
-                            HStack(spacing: 14) {
-                                Picker(l10n.t("分类：", "Category:"), selection: $category) {
+                            HStack(spacing: 12) {
+                                Text(l10n.t("分类：", "Category:")).font(.caption).frame(width: 78, alignment: .leading)
+                                Picker("", selection: $category) {
                                     ForEach(AppCategory.allCases) { c in Text(c.title(l10n)).tag(c) }
                                 }
+                                .labelsHidden()
                                 .pickerStyle(.segmented)
-                                .frame(width: 240)
-
-                                Picker(l10n.t("图形：", "Backend:"), selection: $backend) {
-                                    ForEach(GraphicsBackend.allCases) { b in Text(b.title(l10n)).tag(b) }
-                                }
-                                .pickerStyle(.segmented)
-                                .frame(width: 280)
+                                .frame(width: 220)
+                                Spacer()
+                            }
+                            HStack(alignment: .top, spacing: 12) {
+                                Text(l10n.t("图形渲染：", "Graphics:")).font(.caption).frame(width: 78, alignment: .leading).padding(.top, 4)
+                                GraphicsBackendPickerView(
+                                    selection: $backend,
+                                    runnerMode: mode,
+                                    service: service,
+                                    onNavigateToLayers: { dismiss() }
+                                )
                             }
                             Picker(l10n.t("区域设置 (Locale)：", "Locale:"), selection: $localeCode) {
                                 ForEach(AppLocaleOption.all) { opt in
@@ -1000,10 +1076,18 @@ struct EditLibraryItemSheet: View {
                             HStack(spacing: 8) {
                                 Text(l10n.t("可执行文件：", "Executable:")).font(.caption).frame(width: 84, alignment: .leading)
                                 TextField("", text: $draft.exePath).textFieldStyle(.roundedBorder).font(.caption.monospaced())
+                                Button(l10n.t("浏览…", "Browse…")) {
+                                    browseExecutable()
+                                }
+                                .controlSize(.small)
                             }
                             HStack(spacing: 8) {
                                 Text(l10n.t("工作目录：", "Work Dir:")).font(.caption).frame(width: 84, alignment: .leading)
                                 TextField("", text: $draft.workingDir).textFieldStyle(.roundedBorder).font(.caption.monospaced())
+                                Button(l10n.t("浏览…", "Browse…")) {
+                                    browseWorkingDirectory()
+                                }
+                                .controlSize(.small)
                             }
                             HStack(spacing: 8) {
                                 Text(l10n.t("启动参数：", "Arguments:")).font(.caption).frame(width: 84, alignment: .leading)
@@ -1060,10 +1144,15 @@ struct EditLibraryItemSheet: View {
                                 }
                             }
 
-                            Picker(l10n.t("图形渲染：", "Backend:"), selection: $draft.graphicsBackend) {
-                                ForEach(GraphicsBackend.allCases) { b in Text(b.title(l10n)).tag(b) }
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(l10n.t("图形渲染：", "Backend:")).font(.caption).frame(width: 84, alignment: .leading).padding(.top, 4)
+                                GraphicsBackendPickerView(
+                                    selection: $draft.graphicsBackend,
+                                    runnerMode: draft.runnerMode,
+                                    service: service,
+                                    onNavigateToLayers: { dismiss() }
+                                )
                             }
-                            .pickerStyle(.segmented)
 
                             Picker(l10n.t("快捷区域设置：", "Locale:"), selection: $draft.locale) {
                                 ForEach(AppLocaleOption.all) { opt in
@@ -1221,7 +1310,79 @@ struct EditLibraryItemSheet: View {
             .padding(14)
             .background(Color(nsColor: .controlBackgroundColor))
         }
-        .frame(width: 660, height: 650)
+        .frame(width: 680, height: 670)
+    }
+
+    private func normalizeComparablePath(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "\\")
+            .lowercased()
+        while s.count > 3 && s.hasSuffix("\\") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    private func windowsParentDirectory(_ rawExe: String) -> String {
+        let trimmed = rawExe.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let idx = trimmed.lastIndex(where: { $0 == "\\" || $0 == "/" }) {
+            let prefix = String(trimmed[..<idx])
+            if prefix.count == 2 && prefix.last == ":" {
+                return prefix + "\\"
+            }
+            return prefix
+        }
+        return ""
+    }
+
+    private func browseExecutable() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        panel.allowedContentTypes = ["exe", "msi", "bat", "cmd"].compactMap { UTType(filenameExtension: $0) }
+        panel.message = l10n.t(
+            "选择 Windows 可执行文件 (.exe / .msi / .bat / .cmd)",
+            "Choose a Windows executable (.exe / .msi / .bat / .cmd)"
+        )
+        if let dirURL = service.initialDirectoryURL(for: draft.exePath, item: draft) {
+            panel.directoryURL = dirURL
+        }
+        guard panel.runModal() == .OK, let pickedURL = panel.url else { return }
+
+        let oldExeParentNorm = normalizeComparablePath(windowsParentDirectory(draft.exePath))
+        let oldHostParentNorm = normalizeComparablePath(
+            service.resolveHostPath(forPath: draft.exePath, item: draft)
+                .map { URL(fileURLWithPath: $0).deletingLastPathComponent().path } ?? ""
+        )
+        let currentWorkNorm = normalizeComparablePath(draft.workingDir)
+
+        let newExePath = service.hostPathToContainerPath(pickedURL, item: draft)
+        let newWorkDir = service.hostPathToContainerPath(pickedURL.deletingLastPathComponent(), item: draft)
+        draft.exePath = newExePath
+
+        if currentWorkNorm.isEmpty
+            || (!oldExeParentNorm.isEmpty && currentWorkNorm == oldExeParentNorm)
+            || (!oldHostParentNorm.isEmpty && currentWorkNorm == oldHostParentNorm) {
+            draft.workingDir = newWorkDir
+        }
+    }
+
+    private func browseWorkingDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        panel.message = l10n.t("选择程序运行时的工作目录", "Choose working directory for launching this app")
+        let seedPath = draft.workingDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? draft.exePath : draft.workingDir
+        if let dirURL = service.initialDirectoryURL(for: seedPath, item: draft) {
+            panel.directoryURL = dirURL
+        }
+        guard panel.runModal() == .OK, let pickedURL = panel.url else { return }
+        draft.workingDir = service.hostPathToContainerPath(pickedURL, item: draft)
     }
 }
 

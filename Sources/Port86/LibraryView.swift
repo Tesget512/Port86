@@ -425,7 +425,7 @@ struct LibraryView: View {
                         )
                         BadgeChip(
                             text: item.graphicsBackend.title(l10n),
-                            tint: item.graphicsBackend == .d3dmetal ? .orange : .secondary
+                            tint: backendTint(item.graphicsBackend)
                         )
                         if !item.locale.isEmpty {
                             BadgeChip(text: localeShortBadge(item.locale), tint: .blue)
@@ -520,6 +520,15 @@ struct LibraryView: View {
         Button(l10n.t("强制结束容器进程 (Kill Wineserver)", "Force Kill Wineserver")) {
             Task { await service.forceStopLibraryItem(item) }
         }
+        Menu(l10n.t("切换图形渲染层", "Switch Graphics Layer")) {
+            ForEach(GraphicsBackend.allCases) { b in
+                Button((item.graphicsBackend == b ? "✓ " : "") + b.title(l10n)) {
+                    var updated = item
+                    updated.graphicsBackend = b
+                    store.update(updated)
+                }
+            }
+        }
         Menu(l10n.t("切换运行区域 (Locale)", "Switch Locale")) {
             ForEach(AppLocaleOption.all) { opt in
                 Button((item.locale == opt.code ? "✓ " : "") + l10n.t(opt.labelZh, opt.labelEn)) {
@@ -589,7 +598,7 @@ struct LibraryView: View {
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     BadgeChip(text: item.category.title(l10n), tint: item.category == .game ? .indigo : .teal)
-                    BadgeChip(text: item.graphicsBackend.title(l10n), tint: item.graphicsBackend == .d3dmetal ? .orange : .secondary)
+                    BadgeChip(text: item.graphicsBackend.title(l10n), tint: backendTint(item.graphicsBackend))
                     if !item.locale.isEmpty {
                         BadgeChip(text: localeShortBadge(item.locale), tint: .blue)
                     }
@@ -759,5 +768,14 @@ struct LibraryView: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private func backendTint(_ backend: GraphicsBackend) -> Color {
+        switch backend {
+        case .d3dmetal: return .orange
+        case .dxvk: return .purple
+        case .dxmt: return .mint
+        case .wineNative: return .secondary
+        }
     }
 }

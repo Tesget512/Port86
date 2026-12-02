@@ -145,6 +145,17 @@ final class BackendService: ObservableObject {
     @Published var downloadPhase: String = ""
     @Published var downloadStatusText: String = ""
 
+    @Published var graphicsLayers: [GraphicsLayerStatus] = []
+    @Published var layersDir: String = ""
+    @Published var dxvkReleases: [GcenxRelease] = []
+    @Published var dxmtReleases: [GcenxRelease] = []
+    @Published var isFetchingLayerReleases: Bool = false
+    @Published var isInstallingLayer: Bool = false
+    @Published var activeLayerKind: String = ""
+    @Published var layerDownloadPhase: String = ""
+    @Published var layerDownloadProgress: Double = 0.0
+    @Published var layerDownloadStatusText: String = ""
+
     @Published var consoleLog: String = ""
     @Published var liveLog: String = ""
     @Published var lastError: String?
@@ -190,9 +201,14 @@ final class BackendService: ObservableObject {
         port86SupportDir.appendingPathComponent("Engines", isDirectory: true)
     }
 
+    var defaultLayersRoot: URL {
+        port86SupportDir.appendingPathComponent("Layers", isDirectory: true)
+    }
+
     init() {
         discoverPaths()
         self.prefixesDir = defaultPrefixesRoot.path
+        self.layersDir = defaultLayersRoot.path
     }
 
     func navigateToEngines() {
@@ -203,6 +219,25 @@ final class BackendService: ObservableObject {
     func navigateToPrefixes() {
         requestedEngineSection = .prefixes
         requestedTab = .engines
+    }
+
+    func navigateToLayers() {
+        requestedEngineSection = .layers
+        requestedTab = .engines
+    }
+
+    func isLayerInstalled(_ backend: GraphicsBackend) -> Bool {
+        switch backend {
+        case .wineNative:
+            return true
+        case .d3dmetal:
+            if let entry = graphicsLayers.first(where: { $0.kind == "d3dmetal" }) {
+                return entry.installed
+            }
+            return !resolvedRuntimePath.isEmpty
+        case .dxvk, .dxmt:
+            return graphicsLayers.first(where: { $0.kind == backend.rawValue })?.installed ?? false
+        }
     }
 
     private func isValidRuntimeDir(_ path: String) -> Bool {
@@ -518,6 +553,7 @@ final class BackendService: ObservableObject {
         lastError = nil
         await refreshBottles()
         await refreshPrefixes(extraPrefixes: extraPrefixes)
+        await refreshLayers()
         await refreshDoctor()
         await refreshCache()
         isBusy = false
@@ -1329,7 +1365,13 @@ final class BackendService: ObservableObject {
         }
     }
 
-    private func downloadFileWithProgress(url: URL, to destURL: URL, expectedHint: Int64, useProxy: Bool) async throws {
+    private func downloadFileWithProgress(
+        url: URL,
+        to destURL: URL,
+        expectedHint: Int64,
+        useProxy: Bool,
+        onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+    ) async throws {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 1200
@@ -1345,21 +1387,22 @@ final class BackendService: ObservableObject {
         }
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            let progressCallback: @Sendable (Int64, Int64) -> Void = onProgress ?? { [weak self] written, total in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.downloadedBytes = written
+                    self.expectedBytes = total
+                    self.downloadProgress = total > 0 ? min(1.0, max(0.0, Double(written) / Double(total))) : 0.0
+                    let pct = Int(self.downloadProgress * 100.0)
+                    let wStr = formatByteCount(UInt64(max(0, written)))
+                    let tStr = total > 0 ? formatByteCount(UInt64(total)) : "?"
+                    self.downloadStatusText = "\(pct)% · \(wStr) / \(tStr)"
+                }
+            }
             let delegate = EngineDownloadDelegate(
                 destinationURL: destURL,
                 expectedTotalHint: expectedHint,
-                onProgress: { [weak self] written, total in
-                    DispatchQueue.main.async {
-                        guard let self else { return }
-                        self.downloadedBytes = written
-                        self.expectedBytes = total
-                        self.downloadProgress = total > 0 ? min(1.0, max(0.0, Double(written) / Double(total))) : 0.0
-                        let pct = Int(self.downloadProgress * 100.0)
-                        let wStr = formatByteCount(UInt64(max(0, written)))
-                        let tStr = total > 0 ? formatByteCount(UInt64(total)) : "?"
-                        self.downloadStatusText = "\(pct)% · \(wStr) / \(tStr)"
-                    }
-                },
+                onProgress: progressCallback,
                 continuation: cont
             )
             let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
@@ -1478,6 +1521,196 @@ final class BackendService: ObservableObject {
         downloadStatusText = ""
         await refreshBottles()
         await refreshDoctor()
+        return true
+    }
+
+    // MARK: - Graphics Translation Layers (D3DMetal-x86 / DXVK-macOS / DXMT)
+
+    func refreshLayers() async {
+        let res = await runCLI(arguments: ["layers", "list", "--json"])
+        if res.exitCode != 0 {
+            appendConsole("[layers list] ERROR: \(res.stderr)")
+            return
+        }
+        guard let data = res.stdout.data(using: .utf8) else { return }
+        do {
+            let decoded = try JSONDecoder().decode(GraphicsLayersListResponse.self, from: data)
+            graphicsLayers = decoded.layers
+            if !decoded.layersDir.isEmpty {
+                layersDir = decoded.layersDir
+            }
+        } catch {
+            appendConsole("[layers list] decode error: \(error)")
+        }
+    }
+
+    func fetchLayerReleases(kind: String) async {
+        let repo: String
+        switch kind {
+        case "dxvk":
+            repo = "Gcenx/DXVK-macOS"
+        case "dxmt":
+            repo = "3Shain/dxmt"
+        default:
+            return
+        }
+
+        isFetchingLayerReleases = true
+        lastError = nil
+        let url = "https://api.github.com/repos/\(repo)/releases?per_page=10"
+        var res = await runExecutableDirect(
+            path: "/usr/bin/curl",
+            arguments: ["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", url]
+        )
+        if res.exitCode != 0 {
+            res = await runExecutableDirect(
+                path: "/usr/bin/curl",
+                arguments: ["-fsSL", "--max-time", "20", "-x", "http://127.0.0.1:7890", "-H", "Accept: application/vnd.github+json", url]
+            )
+        }
+        isFetchingLayerReleases = false
+
+        if res.exitCode != 0 {
+            lastError = "Failed to fetch \(repo) releases: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
+            return
+        }
+        guard let data = res.stdout.data(using: .utf8) else { return }
+        do {
+            let decoded = try JSONDecoder().decode([GcenxRelease].self, from: data)
+            let filtered = decoded.map { rel in
+                let matched = rel.assets.filter { a in
+                    let low = a.name.lowercased()
+                    return low.hasSuffix("-builtin.tar.gz") || low.hasSuffix("-builtin.tar.xz")
+                }
+                return GcenxRelease(tagName: rel.tagName, name: rel.name, prerelease: rel.prerelease, publishedAt: rel.publishedAt, assets: matched)
+            }.filter { !$0.assets.isEmpty }
+            if kind == "dxvk" {
+                dxvkReleases = filtered
+            } else {
+                dxmtReleases = filtered
+            }
+        } catch {
+            lastError = "Failed to decode \(repo) releases: \(error.localizedDescription)"
+        }
+    }
+
+    func downloadAndInstallLayer(kind: String, asset: GcenxReleaseAsset, tagName: String) async -> Bool {
+        guard let url = URL(string: asset.browserDownloadUrl) else {
+            lastError = "Invalid layer download URL."
+            return false
+        }
+
+        isInstallingLayer = true
+        activeLayerKind = kind
+        lastError = nil
+        layerDownloadPhase = "downloading"
+        layerDownloadProgress = 0.0
+        layerDownloadStatusText = "0% · 0 B / \(formatByteCount(asset.size))"
+        appendConsole("[layers] downloading \(asset.browserDownloadUrl)")
+
+        let fm = FileManager.default
+        let tmpArchive = fm.temporaryDirectory.appendingPathComponent("port86-layer-\(UUID().uuidString)-\(asset.name)")
+        defer { try? fm.removeItem(at: tmpArchive) }
+
+        let progressHandler: @Sendable (Int64, Int64) -> Void = { [weak self] written, total in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.layerDownloadProgress = total > 0 ? min(1.0, max(0.0, Double(written) / Double(total))) : 0.0
+                let pct = Int(self.layerDownloadProgress * 100.0)
+                let wStr = formatByteCount(UInt64(max(0, written)))
+                let tStr = total > 0 ? formatByteCount(UInt64(total)) : "?"
+                self.layerDownloadStatusText = "\(pct)% · \(wStr) / \(tStr)"
+            }
+        }
+
+        do {
+            try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), useProxy: false, onProgress: progressHandler)
+        } catch {
+            layerDownloadStatusText = "Direct failed, retrying via Clash proxy (127.0.0.1:7890)..."
+            layerDownloadProgress = 0.0
+            do {
+                try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), useProxy: true, onProgress: progressHandler)
+            } catch {
+                lastError = "Layer download failed: \(error.localizedDescription)"
+                isInstallingLayer = false
+                activeLayerKind = ""
+                layerDownloadPhase = ""
+                layerDownloadStatusText = ""
+                return false
+            }
+        }
+
+        layerDownloadPhase = "extracting"
+        layerDownloadProgress = 1.0
+        layerDownloadStatusText = "Extracting & verifying \(asset.name)..."
+
+        let res = await runCLI(arguments: [
+            "layers", "install", kind,
+            "--source", tmpArchive.path,
+            "--version", tagName,
+            "--url", asset.browserDownloadUrl,
+            "--json",
+        ])
+        if res.exitCode == 0 {
+            await stripQuarantineAttribute(at: defaultLayersRoot.appendingPathComponent(kind, isDirectory: true))
+        }
+        isInstallingLayer = false
+        activeLayerKind = ""
+        layerDownloadPhase = ""
+        layerDownloadStatusText = ""
+
+        if res.exitCode != 0 {
+            let msg = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastError = msg.isEmpty ? "Layer installation failed." : msg
+            appendConsole("[layers install] ERROR: \(lastError ?? "")")
+            return false
+        }
+        await refreshLayers()
+        return true
+    }
+
+    func importLocalLayer(kind: String, url: URL) async -> Bool {
+        isInstallingLayer = true
+        activeLayerKind = kind
+        lastError = nil
+        layerDownloadPhase = "extracting"
+        layerDownloadProgress = 1.0
+        layerDownloadStatusText = url.lastPathComponent
+
+        let res = await runCLI(arguments: [
+            "layers", "install", kind,
+            "--source", url.path,
+            "--json",
+        ])
+        if res.exitCode == 0 {
+            await stripQuarantineAttribute(at: defaultLayersRoot.appendingPathComponent(kind, isDirectory: true))
+        }
+        isInstallingLayer = false
+        activeLayerKind = ""
+        layerDownloadPhase = ""
+        layerDownloadStatusText = ""
+
+        if res.exitCode != 0 {
+            let msg = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastError = msg.isEmpty ? "Failed to import local layer." : msg
+            appendConsole("[layers import] ERROR: \(lastError ?? "")")
+            return false
+        }
+        await refreshLayers()
+        return true
+    }
+
+    func removeLayer(kind: String) async -> Bool {
+        isBusy = true
+        lastError = nil
+        let res = await runCLI(arguments: ["layers", "remove", kind, "--json"])
+        isBusy = false
+        if res.exitCode != 0 {
+            let msg = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastError = msg.isEmpty ? "Failed to remove layer." : msg
+            return false
+        }
+        await refreshLayers()
         return true
     }
 
@@ -1790,6 +2023,83 @@ final class BackendService: ObservableObject {
                   let bottle = bottlesResponse?.bottles.first(where: { $0.bottle == item.selectedBottle }) {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bottle.bottlePath)])
         }
+    }
+
+    func containerDriveCURL(for item: LibraryItem) -> URL? {
+        let rootPath: String
+        switch item.runnerMode {
+        case .customWine:
+            rootPath = item.winePrefix
+        case .crossoverBottle:
+            rootPath = bottlesResponse?.bottles.first(where: { $0.bottle == item.selectedBottle })?.bottlePath ?? ""
+        }
+        guard !rootPath.isEmpty else { return nil }
+        return URL(fileURLWithPath: rootPath).appendingPathComponent("drive_c", isDirectory: true)
+    }
+
+    private func relativePath(of childPath: String, inside parentPath: String) -> String? {
+        let parent = parentPath.hasSuffix("/") && parentPath.count > 1 ? String(parentPath.dropLast()) : parentPath
+        if childPath == parent {
+            return ""
+        }
+        let prefix = parent == "/" ? "/" : parent + "/"
+        if childPath.hasPrefix(prefix) {
+            return String(childPath.dropFirst(prefix.count))
+        }
+        return nil
+    }
+
+    func hostPathToContainerPath(_ hostURL: URL, item: LibraryItem) -> String {
+        guard let driveC = containerDriveCURL(for: item) else {
+            return hostURL.path
+        }
+        let lexHost = hostURL.standardizedFileURL.path
+        let resHost = hostURL.resolvingSymlinksInPath().path
+        let lexDriveC = driveC.standardizedFileURL.path
+        let resDriveC = driveC.resolvingSymlinksInPath().path
+
+        if let rel = relativePath(of: lexHost, inside: lexDriveC) ?? relativePath(of: resHost, inside: resDriveC) {
+            if rel.isEmpty {
+                return "C:\\"
+            }
+            return "C:\\" + rel.replacingOccurrences(of: "/", with: "\\")
+        }
+
+        // Also check symlinked folders under drive_c/Port86Apps/<name>
+        let port86Apps = driveC.appendingPathComponent("Port86Apps", isDirectory: true)
+        if let entries = try? FileManager.default.contentsOfDirectory(
+            at: port86Apps,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            for entry in entries {
+                let targetResolved = entry.resolvingSymlinksInPath().path
+                if let rel = relativePath(of: resHost, inside: targetResolved) {
+                    let baseWin = "C:\\Port86Apps\\\(entry.lastPathComponent)"
+                    if rel.isEmpty {
+                        return baseWin
+                    }
+                    return baseWin + "\\" + rel.replacingOccurrences(of: "/", with: "\\")
+                }
+            }
+        }
+
+        return hostURL.path
+    }
+
+    func initialDirectoryURL(for rawPath: String, item: LibraryItem) -> URL? {
+        let fm = FileManager.default
+        if let resolved = resolveHostPath(forPath: rawPath, item: item) {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: resolved, isDirectory: &isDir) {
+                let u = URL(fileURLWithPath: resolved)
+                return isDir.boolValue ? u : u.deletingLastPathComponent()
+            }
+        }
+        if let driveC = containerDriveCURL(for: item), fm.fileExists(atPath: driveC.path) {
+            return driveC
+        }
+        return nil
     }
 
     func resolveHostPath(forPath rawPath: String, item: LibraryItem) -> String? {
