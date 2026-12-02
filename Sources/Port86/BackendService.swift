@@ -870,7 +870,7 @@ final class BackendService: ObservableObject {
 
         isBusy = true
         lastError = nil
-        prefixTaskStatus = "Initializing Wine prefix & Noto CJK fonts..."
+        prefixTaskStatus = "Initializing Wine prefix & Chinese/Japanese fonts..."
         var args = [
             "prefix", "init",
             "--prefix", targetPath,
@@ -916,7 +916,7 @@ final class BackendService: ObservableObject {
         isBusy = true
         lastError = nil
         prefixTaskStatus = mode == "noto"
-            ? "Provisioning open-source Noto Sans CJK SC & FontSmoothing..."
+            ? "Provisioning Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) & FontSmoothing..."
             : "Applying font policy (\(mode))..."
         var args = ["prefix", "cjk-fonts", "--mode", mode, "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {

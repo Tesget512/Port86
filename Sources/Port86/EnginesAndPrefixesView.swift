@@ -289,7 +289,7 @@ struct EnginesAndPrefixesView: View {
                                     )
                                     CompactInfoRow(
                                         label: l10n.t("当前字体方案", "Font Setup"),
-                                        value: "\(l10n.t(pref.resolvedFontMode.labelZh, pref.resolvedFontMode.labelEn)) · \(l10n.t(pref.resolvedFontSmooth.labelZh, pref.resolvedFontSmooth.labelEn)) (\(pref.cjkFontsFiles.count) CJK + \(pref.customFonts.count) custom)",
+                                        value: "\(l10n.t(pref.resolvedFontMode.labelZh, pref.resolvedFontMode.labelEn)) · \(l10n.t(pref.resolvedFontSmooth.labelZh, pref.resolvedFontSmooth.labelEn)) (\(l10n.t("\(pref.cjkFontsFiles.count) 中/日文字库 + \(pref.customFonts.count) 自定义", "\(pref.cjkFontsFiles.count) Chinese/Japanese + \(pref.customFonts.count) custom"))",
                                         valueColor: pref.resolvedFontMode == .reset ? .secondary : (pref.cjkFontsPresent ? .green : .orange)
                                     )
                                     CompactInfoRow(label: l10n.t("当前 DPI", "DPI"), value: "\(pref.dpi)")
@@ -531,10 +531,10 @@ struct EnginesAndPrefixesView: View {
                                     VStack(spacing: 8) {
                                         fontOptionCard(
                                             number: "①",
-                                            title: l10n.t("开源 TrueType 中文字库 + 字体平滑（推荐）", "Open-Source TrueType CJK + Font Smoothing (Recommended)"),
+                                            title: l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）+ 字体平滑（推荐）", "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Font Smoothing (Recommended)"),
                                             subtitle: l10n.t(
-                                                "自动缓存标准开源静态 TrueType 字体 LXGWNeoXiHeiPlus.ttf 并复制进容器 Fonts/，注册 TrueType 字体表与最小 FontLink / MS Shell Dlg 回退（零暴力 Replacements），同时清理旧版 .otf 与 macOS .ttc 软链。",
-                                                "Caches & copies open-source static TrueType LXGWNeoXiHeiPlus.ttf into Fonts/ with TrueType registration, minimal FontLink & MS Shell Dlg fallback (zero Replacements), and removes legacy .otf and macOS .ttc symlinks."
+                                                "自动缓存开源中/日文 TrueType 字库（霞鹜新晰黑）LXGWNeoXiHeiPlus.ttf 并复制进容器 Fonts/，注册 TrueType 字体表与最小 FontLink / MS Shell Dlg 回退（零暴力 Replacements），同时清理旧版 .otf 与 macOS .ttc 软链。韩文需导入自定义字体或运行 winetricks cjkfonts。",
+                                                "Caches the Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus), LXGWNeoXiHeiPlus.ttf, into Fonts/ with TrueType registration, minimal FontLink & MS Shell Dlg fallback (zero Replacements), and removes legacy .otf and macOS .ttc symlinks. Korean requires importing custom fonts or running winetricks cjkfonts."
                                             ),
                                             isActive: pref.resolvedFontMode == .noto
                                         ) {
@@ -551,7 +551,7 @@ struct EnginesAndPrefixesView: View {
                                                     )
                                                 }
                                             } label: {
-                                                Label(l10n.t("一键配置 Noto CJK + 平滑", "Apply Noto CJK + Smooth"), systemImage: "sparkles")
+                                                Label(l10n.t("一键配置中/日文字库（霞鹜新晰黑）+ 平滑", "Apply Chinese/Japanese Fonts (LXGW Neo XiHei Plus) + Smooth"), systemImage: "sparkles")
                                             }
                                             .buttonStyle(.borderedProminent)
                                             .disabled(service.isBusy)
@@ -602,8 +602,8 @@ struct EnginesAndPrefixesView: View {
                                             number: "③",
                                             title: l10n.t("Winetricks 标准字库 (fakechinese / cjkfonts)", "Winetricks Standard Fonts (fakechinese / cjkfonts)"),
                                             subtitle: l10n.t(
-                                                "兼容旧版安装器或特定国产软件的 Winetricks 传统字库方案。",
-                                                "Community winetricks font verbs for legacy installers and older CN/JP software."
+                                                "兼容旧版安装器或特定国产软件的 Winetricks 传统字库方案。韩文需导入自定义字体或运行 winetricks cjkfonts。",
+                                                "Community winetricks font verbs for legacy installers and older CN/JP software. Korean requires importing custom fonts or running winetricks cjkfonts."
                                             ),
                                             isActive: false
                                         ) {
@@ -638,7 +638,7 @@ struct EnginesAndPrefixesView: View {
                                                     .textFieldStyle(.roundedBorder)
                                                     .frame(maxWidth: 240)
 
-                                                    Toggle(l10n.t("显示 Noto CJK 内置字库", "Show Noto CJK"), isOn: $showBuiltinFonts)
+                                                    Toggle(l10n.t("显示内置中/日文字库（霞鹜新晰黑）", "Show Bundled Chinese/Japanese Fonts (LXGW Neo XiHei Plus)"), isOn: $showBuiltinFonts)
                                                         .toggleStyle(.checkbox)
                                                         .font(.caption2)
 
@@ -660,8 +660,8 @@ struct EnginesAndPrefixesView: View {
                                                 }
                                                 if visibleFonts.isEmpty {
                                                     Text(l10n.t(
-                                                        "没有匹配的已安装字体。勾选「显示 Noto CJK」可查看内置字体，或从上方方案 ② 导入字体。",
-                                                        "No matching fonts. Toggle 'Show Noto CJK' or import fonts via Option ② above."
+                                                        "没有匹配的已安装字体。勾选「显示内置中/日文字库（霞鹜新晰黑）」可查看内置字体，或从上方方案 ② 导入字体。",
+                                                        "No matching fonts. Toggle 'Show Bundled Chinese/Japanese Fonts (LXGW Neo XiHei Plus)' or import fonts via Option ② above."
                                                     ))
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
@@ -684,7 +684,7 @@ struct EnginesAndPrefixesView: View {
                                                                     }
                                                                     Spacer()
                                                                     BadgeChip(
-                                                                        text: font.custom ? l10n.t("自定义/Windows", "Custom/Win") : "Noto CJK",
+                                                                        text: font.custom ? l10n.t("自定义/Windows", "Custom/Win") : l10n.t("霞鹜新晰黑", "LXGW Neo XiHei Plus"),
                                                                         tint: font.custom ? .blue : .green
                                                                     )
                                                                     Button {
@@ -1386,7 +1386,10 @@ struct CreatePrefixSheet: View {
                 }
             }
 
-            Toggle(l10n.t("自动配置开源 Noto/思源 CJK 字库（推荐，零暴力替换）", "Provision Open-Source Noto Sans CJK SC (Recommended)"), isOn: $cjkFonts)
+            Toggle(l10n.t("自动配置开源中/日文 TrueType 字库（霞鹜新晰黑）+ 字体平滑（推荐，零暴力替换）", "Provision Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Font Smoothing (Recommended, Zero Replacements)"), isOn: $cjkFonts)
+            Text(l10n.t("韩文需导入自定义字体或运行 winetricks cjkfonts。", "Korean requires importing custom fonts or running winetricks cjkfonts."))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
 
             Picker(l10n.t("字体抗锯齿 (FontSmoothing)：", "Font Smoothing:"), selection: $fontSmooth) {
                 ForEach(FontSmoothMode.allCases) { sm in
@@ -1404,7 +1407,7 @@ struct CreatePrefixSheet: View {
             Picker(l10n.t("自动运行库预设：", "Winetricks Preset:"), selection: $preset) {
                 Text(l10n.t("日常软件预设 (vcrun2022 + riched20 + gdiplus + corefonts)", "Daily App Preset")).tag("app")
                 Text(l10n.t("3D 游戏预设 (vcrun2022 + d3dcompiler_47 + d3dcompiler_43)", "3D Game Preset")).tag("game")
-                Text(l10n.t("暂不安装 Winetricks（仅初始化 + 离线字库）", "None (Init + Fonts only)")).tag("none")
+                Text(l10n.t("暂不安装 Winetricks（仅初始化 + 中/日文字库）", "None (Init + Chinese/Japanese Fonts only)")).tag("none")
             }
 
             if service.isBusy {

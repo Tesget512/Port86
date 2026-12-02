@@ -795,7 +795,7 @@ enum FontPolicyMode: String, Codable, CaseIterable, Identifiable {
 
     var labelZh: String {
         switch self {
-        case .noto: return "开源 Noto/思源 CJK + 平滑（推荐）"
+        case .noto: return "开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑（推荐）"
         case .windowsNative: return "Windows 原版字体模式（零映射，视觉小说最佳）"
         case .reset: return "已清空强制替换（原生 Wine）"
         }
@@ -803,7 +803,7 @@ enum FontPolicyMode: String, Codable, CaseIterable, Identifiable {
 
     var labelEn: String {
         switch self {
-        case .noto: return "Open-Source Noto CJK + Smoothing (Recommended)"
+        case .noto: return "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing (Recommended)"
         case .windowsNative: return "Windows Native Fonts (Zero Override, VN Best)"
         case .reset: return "Reset (Clear Forced Substitutions)"
         }
@@ -811,7 +811,7 @@ enum FontPolicyMode: String, Codable, CaseIterable, Identifiable {
 
     var shortZh: String {
         switch self {
-        case .noto: return "Noto CJK"
+        case .noto: return "霞鹜新晰黑"
         case .windowsNative: return "Windows 原版"
         case .reset: return "已清空"
         }
@@ -819,7 +819,7 @@ enum FontPolicyMode: String, Codable, CaseIterable, Identifiable {
 
     var shortEn: String {
         switch self {
-        case .noto: return "Noto CJK"
+        case .noto: return "LXGW Neo XiHei Plus"
         case .windowsNative: return "Win Native"
         case .reset: return "Reset"
         }

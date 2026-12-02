@@ -297,7 +297,7 @@ struct InstallExecutableSheet: View {
                                 .textFieldStyle(.roundedBorder)
                         }
                         HStack(spacing: 12) {
-                            Toggle(l10n.t("开源 Noto CJK 字库 + 平滑", "Open-Source Noto CJK + Smoothing"), isOn: $cjkFonts)
+                            Toggle(l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑", "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing"), isOn: $cjkFonts)
                                 .font(.caption)
                             Picker("DPI:", selection: $dpi) {
                                 Text("96 (100%)").tag(96)
@@ -307,15 +307,18 @@ struct InstallExecutableSheet: View {
                             }
                             .frame(width: 170)
                         }
+                        Text(l10n.t("韩文需导入自定义字体或运行 winetricks cjkfonts。", "Korean requires importing custom fonts or running winetricks cjkfonts."))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                         Picker(l10n.t("运行库预设：", "Preset:"), selection: $preset) {
                             Text(l10n.t("日常软件预设 (vcrun2022+riched20+gdiplus+corefonts)", "Daily App Preset")).tag("app")
                             Text(l10n.t("3D 游戏预设 (vcrun2022+d3dcompiler_47+d3dcompiler_43)", "3D Game Preset")).tag("game")
-                            Text(l10n.t("仅中文字库（离线秒完，不运行 winetricks）", "CJK Fonts Only (Instant)")).tag("none")
+                            Text(l10n.t("仅中/日文字库（离线秒完，不运行 winetricks）", "Chinese/Japanese Fonts Only (Instant, no Winetricks)")).tag("none")
                         }
                     } else {
                         Picker(l10n.t("已有容器：", "Existing Prefix:"), selection: $selectedPrefixPath) {
                             ForEach(service.prefixes) { p in
-                                Text("\(p.name) (\(p.cjkFontsPresent ? l10n.t("已配中文", "CJK") : l10n.t("未配中文", "No CJK")))").tag(p.path)
+                                Text("\(p.name) (\(p.cjkFontsPresent ? l10n.t("已配中/日文字库", "CN/JP fonts") : l10n.t("未配中/日文字库", "No CN/JP fonts")))").tag(p.path)
                             }
                         }
                     }
@@ -849,13 +852,16 @@ struct ImportFolderSheet: View {
                                         Text("\(eng.name) (v\(eng.version))").tag(eng.wineRoot)
                                     }
                                 }
-                                Toggle(l10n.t("新建独立容器（自动配置开源 Noto CJK 字库 + 平滑）", "Create New Prefix (Open-Source Noto CJK + Smoothing)"), isOn: $createNewPrefix)
+                                Toggle(l10n.t("新建独立容器：自动配置开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑", "Create New Prefix: Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing"), isOn: $createNewPrefix)
                                     .font(.caption)
+                                Text(l10n.t("韩文需导入自定义字体或运行 winetricks cjkfonts。", "Korean requires importing custom fonts or running winetricks cjkfonts."))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                                 if createNewPrefix {
                                     HStack(spacing: 8) {
                                         TextField("DefaultApps", text: $newPrefixName).textFieldStyle(.roundedBorder)
                                         Picker(l10n.t("运行库预设：", "Preset:"), selection: $preset) {
-                                            Text(l10n.t("仅字库（秒建）", "Fonts Only")).tag("none")
+                                            Text(l10n.t("仅中/日文字库（秒建）", "Chinese/Japanese Fonts Only")).tag("none")
                                             Text(l10n.t("日常软件预设", "App Preset")).tag("app")
                                             Text(l10n.t("3D 游戏预设", "Game Preset")).tag("game")
                                         }

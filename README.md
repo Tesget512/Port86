@@ -7,7 +7,7 @@ Native macOS (`x86_64`) SwiftUI launcher, container manager, and control center 
 - **Zero-Friction Dual Onboarding**:
   - **`.exe` / `.msi` Installers**: Drag-and-drop or Finder "Open With -> Port86", silent container initialization, and post-install `.lnk` shortcut capture into `~/Library/Application Support/Port86/library.json`.
   - **Portable / Green Folders**: Zero-copy symlinking into `drive_c/Port86Apps/<name>` with recursive `.exe` discovery (filtering `unins*`, `CrashReport*`, `_CommonRedist`, `vc_redist*`, `dxsetup*`), PE icon extraction, and per-app D3DMetal-x86 vs Wine Native backend toggles.
-- **Offline macOS CJK Fonts & Winetricks Automation**: Zero-network linking of macOS `PingFang.ttc` / `Hiragino Sans GB.ttc` / `STHeiti` / `Songti.ttc` with `FontSubstitutes` + `FontLink\SystemLink` registry injection, DPI presets (`96`/`120`/`144`/`192`), and one-click `app` / `game` winetricks presets.
+- **Offline Chinese/Japanese Fonts & Winetricks Automation**: Uses the **Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus)** (`LXGWNeoXiHeiPlus.ttf`, 霞鹜新晰黑) with `FontLink\SystemLink` registry injection, DPI presets (`96`/`120`/`144`/`192`), and one-click `app` / `game` winetricks presets. Korean requires importing custom fonts or running the `winetricks cjkfonts` verb.
 - **Self-Contained Resource Discovery**:
   1. Explicit overrides (`PORT86_CLI_PATH` / `GPTK_X86_CLI`, `PORT86_RUNTIME_DIR` / `GPTK_X86_RUNTIME_DIR`)
   2. Embedded App Bundle resources (`Port86.app/Contents/Resources/bin/gptk-x86` & `runtime/`)

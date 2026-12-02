@@ -167,8 +167,8 @@ struct LibraryView: View {
                     Text(l10n.t("已检测到 Wine 引擎，尚未创建独立容器", "Wine Engine Ready — Create Your First Prefix"))
                         .font(.subheadline.bold())
                     Text(l10n.t(
-                        "点击右侧按钮一键创建带 macOS 中文字库与运行库的默认容器，即可直接拖入软件/游戏。",
-                        "Create a default Wine prefix with offline macOS CJK fonts & runtimes before adding apps."
+                        "点击右侧按钮一键创建带开源中/日文 TrueType 字库（霞鹜新晰黑）与运行库的默认容器，即可直接拖入软件/游戏。韩文需导入自定义字体或运行 winetricks cjkfonts。",
+                        "Create a default Wine prefix with the Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) and runtimes before adding apps. Korean requires importing custom fonts or running winetricks cjkfonts."
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -379,8 +379,8 @@ struct LibraryView: View {
                     description: Text(
                         store.items.isEmpty
                         ? l10n.t(
-                            "支持运行安装包并自动抓取快捷方式，或零拷贝符号链接任意免安装文件夹并智能递归查找主程序；创建容器时自动注入 macOS 中日韩字库消除方块乱码。",
-                            "Install .exe/.msi setups with automatic shortcut capture, or zero-copy symlink any portable folder with smart recursive .exe discovery and offline macOS CJK font setup."
+                            "支持运行安装包并自动抓取快捷方式，或零拷贝符号链接任意免安装文件夹并智能递归查找主程序；创建容器时自动配置开源中/日文 TrueType 字库（霞鹜新晰黑）以消除方块乱码。韩文需导入自定义字体或运行 winetricks cjkfonts。",
+                            "Install .exe/.msi setups with automatic shortcut capture, or zero-copy symlink any portable folder with smart recursive .exe discovery and the Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus). Korean requires importing custom fonts or running winetricks cjkfonts."
                         )
                         : l10n.t("尝试更改筛选分类或搜索关键字。", "Try changing the category filter or search query.")
                     )
@@ -613,8 +613,8 @@ struct LibraryView: View {
                 }
             }
         }
-        Menu(l10n.t("字体方案 / 修复乱码", "Font Setup & CJK Fix")) {
-            Button(l10n.t("开源 Noto/思源 CJK + 平滑（推荐）", "Open-Source Noto CJK + Smoothing (Recommended)")) {
+        Menu(l10n.t("字体方案 / 修复乱码", "Font Setup & Text Fix")) {
+            Button(l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑（推荐）", "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing (Recommended)")) {
                 showLiveLog = true
                 Task {
                     if item.runnerMode == .crossoverBottle {
@@ -648,7 +648,7 @@ struct LibraryView: View {
                     showLiveLog = true
                     Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["fakechinese"]) }
                 }
-                Button(l10n.t("Winetricks 兜底：安装 cjkfonts", "Winetricks: cjkfonts")) {
+                Button(l10n.t("Winetricks 兜底：安装 cjkfonts（韩文方案）", "Winetricks: cjkfonts (Korean Option)")) {
                     showLiveLog = true
                     Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
                 }
