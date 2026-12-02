@@ -159,7 +159,9 @@ if [ -n "$RUNTIME_DIR" ] || [ -n "$CLI_DIR" ]; then
   EMBED_DOCTOR="$APP_BUNDLE/Contents/Resources/bin/gptk-x86-doctor"
   if [ -d "$CLI_DIR/port86_core" ]; then
     rm -rf "$APP_BUNDLE/Contents/Resources/bin/port86_core"
-    cp -R "$CLI_DIR/port86_core" "$APP_BUNDLE/Contents/Resources/bin/port86_core"
+    mkdir -p "$APP_BUNDLE/Contents/Resources/bin/port86_core"
+    find "$CLI_DIR/port86_core" -maxdepth 1 -type f -name '*.py' \
+      -exec cp -p {} "$APP_BUNDLE/Contents/Resources/bin/port86_core/" \;
   fi
   if [ -d "$CLI_DIR/steam-wrapper" ]; then
     for steam_asset in "$CLI_DIR/steam-wrapper/"*.exe; do
