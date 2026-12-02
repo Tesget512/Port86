@@ -529,27 +529,44 @@ struct LibraryView: View {
                 }
             }
         }
-        Menu(l10n.t("字体策略 / 修复中文日语乱码", "Font Policy & CJK/JP Fix")) {
-            ForEach(FontPolicyMode.allCases) { mode in
-                Button(l10n.t(mode.labelZh, mode.labelEn)) {
-                    Task {
-                        if item.runnerMode == .crossoverBottle {
-                            _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: mode.rawValue)
-                        } else {
-                            _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: mode.rawValue)
-                        }
+        Menu(l10n.t("字体方案 / 修复乱码", "Font Setup & CJK Fix")) {
+            Button(l10n.t("开源 Noto/思源 CJK + 平滑（推荐）", "Open-Source Noto CJK + Smoothing (Recommended)")) {
+                showLiveLog = true
+                Task {
+                    if item.runnerMode == .crossoverBottle {
+                        _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "noto", smooth: "rgb")
+                    } else {
+                        _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "noto", smooth: "rgb")
+                    }
+                }
+            }
+            Button(l10n.t("清空字体映射（原版字体模式）", "Clear Overrides (Windows Native Font Mode)")) {
+                Task {
+                    if item.runnerMode == .crossoverBottle {
+                        _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "reset", smooth: "rgb")
+                    } else {
+                        _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "reset", smooth: "rgb")
+                    }
+                }
+            }
+            Button(l10n.t("开启 RGB 字体抗锯齿平滑", "Enable RGB Font Smoothing")) {
+                Task {
+                    if item.runnerMode == .crossoverBottle {
+                        _ = await service.applyFontSmooth(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "rgb")
+                    } else {
+                        _ = await service.applyFontSmooth(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "rgb")
                     }
                 }
             }
             if item.runnerMode == .customWine && !item.winePrefix.isEmpty {
                 Divider()
-                Button(l10n.t("Winetricks 兜底：安装 cjkfonts", "Winetricks Fallback: cjkfonts")) {
-                    showLiveLog = true
-                    Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
-                }
-                Button(l10n.t("Winetricks 兜底：安装 fakechinese", "Winetricks Fallback: fakechinese")) {
+                Button(l10n.t("Winetricks 兜底：安装 fakechinese", "Winetricks: fakechinese")) {
                     showLiveLog = true
                     Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["fakechinese"]) }
+                }
+                Button(l10n.t("Winetricks 兜底：安装 cjkfonts", "Winetricks: cjkfonts")) {
+                    showLiveLog = true
+                    Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
                 }
             }
         }
@@ -708,8 +725,8 @@ struct LibraryView: View {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(.blue)
                     Text(l10n.t(
-                        "检测到 Locale Emulator 进程注入失败 (LepCreateProcess 0xC0000142)：Wine 下不支持 LE 内核钩子，请直接选择原版游戏主程序并在「编辑配置」切换区域为 日语/简中。",
-                        "Locale Emulator hook failed (LepCreateProcess 0xC0000142): select the original game .exe directly and set Locale (ja_JP / zh_CN) in Edit Settings."
+                        "检测到 Locale Emulator 进程注入失败（Wine 下常见）；建议检查游戏目录配置文件关闭内置 LE，或将启动文件改为游戏本体 .exe + 配合同目录代理 DLL 覆写与原生区域设置。",
+                        "Locale Emulator process injection failed (common under Wine); disable built-in LE in the game's config file, or launch the original game .exe with same-folder proxy DLL overrides and native Locale settings."
                     ))
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)

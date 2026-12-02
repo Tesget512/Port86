@@ -898,8 +898,8 @@ struct EditLibraryItemSheet: View {
                             }
 
                             Text(l10n.t(
-                                "提示：遇 Locale Emulator 补丁报错（LepCreateProcess 0xC0000142）时，请直接将可执行文件改回原版主程序，并在上方切换「日语 (ja_JP.UTF-8)」或「简体中文 (zh_CN.UTF-8)」。",
-                                "Tip: If a Windows Locale Emulator wrapper fails (LepCreateProcess 0xC0000142), point Executable directly to the original .exe and set Locale above."
+                                "提示：检测到 Locale Emulator 进程注入失败（Wine 下常见）；建议检查游戏目录配置文件关闭内置 LE，或将启动文件改为游戏本体 .exe + 配合同目录代理 DLL 覆写与上方原生区域设置。",
+                                "Tip: If Locale Emulator process injection fails (common under Wine), disable built-in LE in the game's config file, or launch the original .exe with proxy DLL overrides below and native Locale settings above."
                             ))
                             .font(.caption2)
                             .foregroundStyle(.secondary)

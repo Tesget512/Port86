@@ -575,7 +575,8 @@ final class BackendService: ObservableObject {
         name: String,
         wineRoot: String,
         cjkFonts: Bool,
-        fontMode: String = "clean",
+        fontMode: String = "noto",
+        fontSmooth: String = "rgb",
         dpi: Int,
         preset: String,
         noWinetricks: Bool = false
@@ -595,13 +596,14 @@ final class BackendService: ObservableObject {
 
         isBusy = true
         lastError = nil
-        prefixTaskStatus = "Initializing Wine prefix & fonts..."
+        prefixTaskStatus = "Initializing Wine prefix & Noto CJK fonts..."
         var args = [
             "prefix", "init",
             "--prefix", targetPath,
             "--wine", wineRoot.isEmpty ? "auto" : wineRoot,
             "--name", cleanName,
             "--font-mode", fontMode,
+            "--smooth", fontSmooth,
             "--dpi", "\(dpi)",
             "--preset", preset,
             "--json",
@@ -628,12 +630,15 @@ final class BackendService: ObservableObject {
         prefixPath: String?,
         wineRoot: String?,
         crossoverBottle: String?,
-        mode: String = "clean",
+        mode: String = "noto",
+        smooth: String? = nil,
         dpi: Int? = nil
     ) async -> Bool {
         isBusy = true
         lastError = nil
-        prefixTaskStatus = "Applying font policy (\(mode))..."
+        prefixTaskStatus = mode == "noto"
+            ? "Provisioning open-source Noto Sans CJK SC & FontSmoothing..."
+            : "Applying font policy (\(mode))..."
         var args = ["prefix", "cjk-fonts", "--mode", mode, "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
@@ -647,8 +652,47 @@ final class BackendService: ObservableObject {
             prefixTaskStatus = ""
             return false
         }
+        if let smooth, !smooth.isEmpty {
+            args += ["--smooth", smooth]
+        }
         if let dpi {
             args += ["--dpi", "\(dpi)"]
+        }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLIStreaming(arguments: args)
+        if res.exitCode != 0 {
+            lastError = res.stderr.isEmpty ? res.stdout : res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        if let prefixPath, !prefixPath.isEmpty, prefixPath == selectedPrefixPath {
+            await refreshPrefixFonts(prefixPath: prefixPath)
+        }
+        isBusy = false
+        prefixTaskStatus = ""
+        return res.exitCode == 0
+    }
+
+    func applyFontSmooth(
+        prefixPath: String?,
+        wineRoot: String?,
+        crossoverBottle: String?,
+        mode: String
+    ) async -> Bool {
+        isBusy = true
+        lastError = nil
+        prefixTaskStatus = "Configuring Wine FontSmoothing (\(mode))..."
+        var args = ["prefix", "font-smooth", "--mode", mode, "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+            if let wineRoot, !wineRoot.isEmpty {
+                args += ["--wine", wineRoot]
+            }
+        } else {
+            isBusy = false
+            prefixTaskStatus = ""
+            return false
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
         let res = await runCLI(arguments: args)
@@ -658,9 +702,48 @@ final class BackendService: ObservableObject {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshPrefixes()
-        if let prefixPath, !prefixPath.isEmpty, prefixPath == selectedPrefixPath {
-            await refreshPrefixFonts(prefixPath: prefixPath)
+        isBusy = false
+        prefixTaskStatus = ""
+        return res.exitCode == 0
+    }
+
+    func importWindowsFontsDirectory(
+        prefixPath: String?,
+        wineRoot: String?,
+        crossoverBottle: String?,
+        directoryURL: URL,
+        smooth: String? = nil
+    ) async -> Bool {
+        isBusy = true
+        lastError = nil
+        prefixTaskStatus = "Importing Windows Fonts directory (clearing substitutions)..."
+        var args = ["prefix", "fonts", "--import-windows-dir", directoryURL.path, "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+            if let wineRoot, !wineRoot.isEmpty {
+                args += ["--wine", wineRoot]
+            }
+        } else {
+            isBusy = false
+            prefixTaskStatus = ""
+            return false
         }
+        if let smooth, !smooth.isEmpty {
+            args += ["--smooth", smooth]
+        }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if let data = res.stdout.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(PrefixFontsResponse.self, from: data) {
+            selectedPrefixFonts = decoded.fonts
+        }
+        await refreshPrefixes()
         isBusy = false
         prefixTaskStatus = ""
         return res.exitCode == 0
