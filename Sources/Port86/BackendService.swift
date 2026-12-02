@@ -2,6 +2,7 @@ import AppKit
 import CFNetwork
 import Darwin
 import Foundation
+import Port86Kit
 
 struct CLIResult: Sendable {
     let exitCode: Int32
@@ -181,6 +182,11 @@ final class BackendService: ObservableObject {
     @Published var requestedTab: PatcherTab?
     @Published var requestedEngineSection: EngineSection?
 
+    @Published var steamStatus: SteamStatus?
+    @Published var steamScanResponse: SteamScanResponse?
+    @Published var steamMode: SteamCEFMode = .inProcessGPU
+    @Published var isSteamBusy: Bool = false
+
     @Published var cliScriptPath: String = ""
     @Published var resolvedRuntimePath: String = ""
     @Published var pendingIncomingURLs: [URL] = []
@@ -230,6 +236,10 @@ final class BackendService: ObservableObject {
 
     var defaultLayersRoot: URL {
         port86SupportDir.appendingPathComponent("Layers", isDirectory: true)
+    }
+
+    var managedSteamPrefixURL: URL {
+        defaultPrefixesRoot.appendingPathComponent("Steam", isDirectory: true)
     }
 
     init() {
@@ -752,7 +762,117 @@ final class BackendService: ObservableObject {
         await refreshLayers()
         await refreshDoctor()
         await refreshCache()
+        await refreshSteamStatus()
         isBusy = false
+    }
+
+    func refreshSteamStatus() async {
+        let res = await runCLI(
+            arguments: SteamCommand.status(prefix: managedSteamPrefixURL.path).arguments
+        )
+        guard res.exitCode == 0, let data = res.stdout.data(using: .utf8) else {
+            steamStatus = nil
+            return
+        }
+        steamStatus = try? JSONDecoder().decode(SteamStatus.self, from: data)
+    }
+
+    func installSteam() async -> Bool {
+        isSteamBusy = true
+        defer { isSteamBusy = false }
+        lastError = nil
+        let res = await runCLIStreaming(
+            arguments: SteamCommand.install(prefix: managedSteamPrefixURL.path).arguments
+        )
+        if res.exitCode != 0 {
+            lastError = res.stderr.isEmpty ? res.stdout : res.stderr
+            return false
+        }
+        await refreshSteamStatus()
+        return true
+    }
+
+    func patchSteamWebHelper(mode: SteamCEFMode, resumeUpdates: Bool = false) async -> Bool {
+        steamMode = mode
+        isSteamBusy = true
+        defer { isSteamBusy = false }
+        lastError = nil
+        let res = await runCLIStreaming(
+            arguments: SteamCommand.patchWebHelper(
+                prefix: managedSteamPrefixURL.path,
+                mode: mode,
+                resumeUpdates: resumeUpdates
+            ).arguments
+        )
+        if res.exitCode != 0 {
+            lastError = res.stderr.isEmpty ? res.stdout : res.stderr
+            return false
+        }
+        await refreshSteamStatus()
+        return true
+    }
+
+    func launchManagedSteam(appID: String? = nil) async -> Bool {
+        isSteamBusy = true
+        defer { isSteamBusy = false }
+        lastError = nil
+        let res = await runCLIStreaming(
+            arguments: SteamCommand.launch(
+                prefix: managedSteamPrefixURL.path,
+                appid: appID,
+                mode: steamMode,
+                dryRun: false
+            ).arguments
+        )
+        if res.exitCode != 0 {
+            lastError = res.stderr.isEmpty ? res.stdout : res.stderr
+            return false
+        }
+        await refreshSteamStatus()
+        return true
+    }
+
+    @discardableResult
+    func syncSteamLibrary(into store: LibraryStore) async -> Int {
+        isSteamBusy = true
+        defer { isSteamBusy = false }
+        let res = await runCLI(
+            arguments: SteamCommand.scanGames(prefix: managedSteamPrefixURL.path).arguments
+        )
+        guard res.exitCode == 0, let data = res.stdout.data(using: .utf8),
+              let scan = try? JSONDecoder().decode(SteamScanResponse.self, from: data) else {
+            lastError = res.stderr.isEmpty ? "Steam library scan failed." : res.stderr
+            return 0
+        }
+        steamScanResponse = scan
+        guard let steamRoot = steamStatus?.steamRoot ?? scan.libraries.first?.path else {
+            return 0
+        }
+        let steamExe = URL(fileURLWithPath: steamRoot)
+            .appendingPathComponent("steam.exe")
+            .path
+        let wineRoot = detectedWineEngines.first?.wineRoot ?? ""
+        let existing = Set(store.items.compactMap { $0.customEnv["PORT86_STEAM_APPID"] })
+        var added = 0
+        for game in scan.apps where !existing.contains(game.appid) {
+            store.add(LibraryItem(
+                title: game.name,
+                category: .game,
+                exePath: steamExe,
+                workingDir: steamRoot,
+                arguments: "-silent -applaunch \(game.appid)",
+                runnerMode: .customWine,
+                wineRoot: wineRoot,
+                winePrefix: managedSteamPrefixURL.path,
+                graphicsBackend: .d3dmetal,
+                customEnv: [
+                    "PORT86_STEAM_APPID": game.appid,
+                    "PORT86_CEF_MODE": steamMode.rawValue,
+                ]
+            ))
+            added += 1
+        }
+        return added
     }
 
     func refreshBottles() async {

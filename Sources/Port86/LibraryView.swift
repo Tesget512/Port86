@@ -65,6 +65,8 @@ struct LibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             topToolbar
+            SteamHeroView(service: service, store: store)
+                .environmentObject(l10n)
             Divider()
             if let recovery = store.loadRecoveryWarning, !recovery.isEmpty {
                 HStack(spacing: 10) {

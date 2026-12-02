@@ -1,4 +1,5 @@
 import AppKit
+import Port86Kit
 import SwiftUI
 
 @MainActor
@@ -62,7 +63,7 @@ struct Port86App: App {
     @StateObject private var service = BackendService()
     @StateObject private var libraryStore = LibraryStore()
     @StateObject private var l10n = L10n()
-    @State private var selectedTab: PatcherTab = .library
+    @State private var selectedRoute: AppRoute = .library
 
     var body: some Scene {
         WindowGroup("Port86") {
@@ -75,7 +76,7 @@ struct Port86App: App {
             .environmentObject(l10n)
             .task {
                 OpenURLRouter.shared.handler = { urls in
-                    selectedTab = .library
+                    selectedRoute = .library
                     service.handleIncomingURLs(urls)
                 }
                 let extra = Array(Set(libraryStore.items.compactMap {
@@ -84,10 +85,13 @@ struct Port86App: App {
                 await service.refreshAll(extraPrefixes: extra)
             }
             .onChange(of: service.requestedTab) { _, nextTab in
-                if let nextTab {
-                    selectedTab = nextTab
-                    service.requestedTab = nil
+                guard let nextTab else { return }
+                selectedRoute = switch nextTab {
+                case .library: .library
+                case .engines: .containers
+                case .cache, .doctor: .settings
                 }
+                service.requestedTab = nil
             }
         }
         .defaultSize(width: 1140, height: 760)
@@ -111,15 +115,15 @@ struct Port86App: App {
                 .padding(.horizontal, 10)
 
             VStack(spacing: 4) {
-                ForEach(PatcherTab.allCases) { tab in
+                ForEach(AppRoute.allCases) { route in
                     Button {
-                        selectedTab = tab
+                        selectedRoute = route
                     } label: {
                         HStack(spacing: 9) {
-                            Image(systemName: tab.symbol)
+                            Image(systemName: route.systemImage)
                                 .frame(width: 18, alignment: .center)
-                            Text(tab.title(l10n))
-                                .font(.body.weight(selectedTab == tab ? .semibold : .regular))
+                            Text(routeTitle(route))
+                                .font(.body.weight(selectedRoute == route ? .semibold : .regular))
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
@@ -128,9 +132,9 @@ struct Port86App: App {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(selectedTab == tab ? Color.accentColor.opacity(0.20) : Color.clear)
+                                .fill(selectedRoute == route ? Color.accentColor.opacity(0.20) : Color.clear)
                         )
-                        .foregroundStyle(selectedTab == tab ? Color.accentColor : Color.primary)
+                        .foregroundStyle(selectedRoute == route ? Color.accentColor : Color.primary)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -189,18 +193,27 @@ struct Port86App: App {
                 Divider()
             }
 
-            switch selectedTab {
+            switch selectedRoute {
             case .library:
                 LibraryView(service: service, store: libraryStore)
-            case .engines:
-                EnginesAndPrefixesView(service: service, store: libraryStore)
-            case .cache:
-                CacheView(service: service)
-            case .doctor:
-                DoctorView(service: service)
+            case .containers:
+                ContainersView(service: service, store: libraryStore)
+            case .settings:
+                SettingsView(service: service, store: libraryStore)
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func routeTitle(_ route: AppRoute) -> String {
+        switch route {
+        case .library:
+            l10n.t("游戏库", "Library")
+        case .containers:
+            l10n.t("容器", "Containers")
+        case .settings:
+            l10n.t("设置", "Settings")
+        }
     }
 }
