@@ -164,7 +164,7 @@ if [ -n "$RUNTIME_DIR" ] || [ -n "$CLI_DIR" ]; then
       -exec cp -p {} "$APP_BUNDLE/Contents/Resources/bin/port86_core/" \;
   fi
   if [ -d "$CLI_DIR/steam-wrapper" ]; then
-    for steam_asset in "$CLI_DIR/steam-wrapper/"*.exe; do
+    for steam_asset in "$CLI_DIR/steam-wrapper/"*.exe "$CLI_DIR/steam-wrapper/"*.dll; do
       [ -f "$steam_asset" ] && cp -p "$steam_asset" "$APP_BUNDLE/Contents/Resources/bin/steam-wrapper/"
     done
   fi

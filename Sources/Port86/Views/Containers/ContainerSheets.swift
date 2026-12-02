@@ -1,0 +1,214 @@
+import SwiftUI
+
+struct CreatePrefixSheet: View {
+    @ObservedObject var service: BackendService
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = "DailyApps"
+    @State private var wineRoot = ""
+    @State private var cjkFonts = true
+    @State private var fontSmooth: FontSmoothMode = .rgb
+    @State private var dpi = 96
+    @State private var preset = "app"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l10n.t("新建 Wine 容器", "New Wine Container"))
+                .font(.headline)
+
+            TextField(l10n.t("容器名称", "Container Name"), text: $name)
+                .textFieldStyle(.roundedBorder)
+
+            Picker(l10n.t("Wine 引擎", "Wine Engine"), selection: $wineRoot) {
+                ForEach(service.detectedWineEngines) { engine in
+                    Text("\(engine.name) (v\(engine.version))").tag(engine.wineRoot)
+                }
+            }
+
+            Toggle(
+                l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）", "Open-Source Chinese/Japanese TrueType Font"),
+                isOn: $cjkFonts
+            )
+            .toggleStyle(.checkbox)
+
+            HStack {
+                Picker(l10n.t("字体平滑", "Font Smoothing"), selection: $fontSmooth) {
+                    ForEach(FontSmoothMode.allCases) { mode in
+                        Text(l10n.t(mode.labelZh, mode.labelEn)).tag(mode)
+                    }
+                }
+                Picker("DPI", selection: $dpi) {
+                    Text("96").tag(96)
+                    Text("120").tag(120)
+                    Text("144").tag(144)
+                    Text("192").tag(192)
+                }
+            }
+
+            Picker(l10n.t("运行库预设", "Runtime Preset"), selection: $preset) {
+                Text(l10n.t("日常软件", "Daily Apps")).tag("app")
+                Text(l10n.t("3D 游戏", "3D Games")).tag("game")
+                Text(l10n.t("不安装附加运行库", "No Additional Runtimes")).tag("none")
+            }
+
+            if service.isBusy {
+                VStack(alignment: .leading, spacing: 5) {
+                    ProgressView(
+                        value: service.prefixTaskProgress,
+                        total: max(service.prefixTaskProgress, 1)
+                    )
+                    Text(service.prefixTaskStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !service.prefixTaskLog.isEmpty {
+                ScrollView {
+                    Text(service.prefixTaskLog)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                }
+                .frame(height: 130)
+                .background(Color(nsColor: .textBackgroundColor))
+            }
+
+            HStack {
+                Spacer()
+                Button(l10n.t("取消", "Cancel")) {
+                    if service.isBusy && service.canCancelPrefixTask {
+                        service.cancelActivePrefixTask()
+                    }
+                    dismiss()
+                }
+                Button(l10n.t("创建", "Create")) {
+                    Task {
+                        let created = await service.createPrefix(
+                            name: name,
+                            wineRoot: wineRoot,
+                            cjkFonts: cjkFonts,
+                            fontMode: "noto",
+                            fontSmooth: fontSmooth.rawValue,
+                            dpi: dpi,
+                            preset: preset,
+                            noWinetricks: preset == "none"
+                        )
+                        if created != nil { dismiss() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(
+                    name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || service.isBusy
+                )
+            }
+        }
+        .padding(18)
+        .frame(width: 520)
+        .onAppear {
+            if wineRoot.isEmpty {
+                wineRoot = service.detectedWineEngines.first?.wineRoot ?? ""
+            }
+        }
+    }
+}
+
+struct ClonePrefixSheet: View {
+    @ObservedObject var service: BackendService
+    let sourcePrefix: PrefixSummary
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+    @State private var cloneName = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l10n.t("克隆 Wine 容器", "Clone Wine Container"))
+                .font(.headline)
+            Text(sourcePrefix.path)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            TextField(l10n.t("新容器名称", "New Container Name"), text: $cloneName)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button(l10n.t("取消", "Cancel")) { dismiss() }
+                Button(l10n.t("克隆", "Clone")) {
+                    Task {
+                        if await service.clonePrefix(
+                            sourcePath: sourcePrefix.path,
+                            newName: cloneName
+                        ) {
+                            dismiss()
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(cloneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+        .onAppear {
+            cloneName = "\(sourcePrefix.name)-Backup"
+        }
+    }
+}
+
+struct DeletePrefixConfirmSheet: View {
+    @ObservedObject var service: BackendService
+    @ObservedObject var store: LibraryStore
+    let prefix: PrefixSummary
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+    @State private var removeLinkedItems = true
+    @State private var isDeleting = false
+
+    private var linkedItems: [LibraryItem] {
+        store.items(forPrefixPath: prefix.path)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l10n.t("删除 Wine 容器？", "Delete Wine Container?"))
+                .font(.headline)
+            Text(prefix.path)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            if !linkedItems.isEmpty {
+                Toggle(
+                    l10n.t(
+                        "同时移除 \(linkedItems.count) 个关联应用",
+                        "Also remove \(linkedItems.count) linked apps"
+                    ),
+                    isOn: $removeLinkedItems
+                )
+            }
+            HStack {
+                Spacer()
+                Button(l10n.t("取消", "Cancel")) { dismiss() }
+                    .disabled(isDeleting)
+                Button(l10n.t("删除", "Delete"), role: .destructive) {
+                    isDeleting = true
+                    Task {
+                        for item in linkedItems where service.isItemRunning(item.id) {
+                            await service.forceStopLibraryItem(item, killWineserver: false)
+                        }
+                        let deleted = await service.deletePrefixDirectory(path: prefix.path)
+                        if deleted && removeLinkedItems {
+                            store.deleteItems(forPrefixPath: prefix.path)
+                        }
+                        isDeleting = false
+                        if deleted { dismiss() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isDeleting)
+            }
+        }
+        .padding(18)
+        .frame(width: 480)
+    }
+}

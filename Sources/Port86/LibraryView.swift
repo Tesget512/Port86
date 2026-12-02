@@ -2,12 +2,6 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum LibraryViewMode: String, CaseIterable, Identifiable {
-    case grid
-    case list
-    var id: String { rawValue }
-}
-
 private struct URLWrapper: Identifiable {
     let id = UUID()
     let url: URL?
@@ -20,7 +14,6 @@ struct LibraryView: View {
 
     @State private var searchText = ""
     @State private var filter: LibraryFilter = .all
-    @State private var viewMode: LibraryViewMode = .grid
     @State private var showLiveLog = false
     @State private var autoScrollLog = true
     @State private var isDropTargeted = false
@@ -62,11 +55,26 @@ struct LibraryView: View {
         }
     }
 
+    private var steamInstalled: Bool {
+        service.steamStatus?.installed == true
+    }
+
+    private var showsSteamCard: Bool {
+        guard steamInstalled else { return false }
+        if filter == .app { return false }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return true }
+        return "Steam".localizedCaseInsensitiveContains(query)
+            || "Windows Steam".localizedCaseInsensitiveContains(query)
+    }
+
+    private var visibleItemCount: Int {
+        filteredItems.count + (showsSteamCard ? 1 : 0)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             topToolbar
-            SteamHeroView(service: service, store: store)
-                .environmentObject(l10n)
             Divider()
             if let recovery = store.loadRecoveryWarning, !recovery.isEmpty {
                 HStack(spacing: 10) {
@@ -93,9 +101,6 @@ struct LibraryView: View {
                 orphanedItemsBanner
                 Divider()
             }
-            filterBar
-            Divider()
-
             ZStack {
                 mainCanvas
                 if isDropTargeted {
@@ -282,40 +287,36 @@ struct LibraryView: View {
     }
 
     private var topToolbar: some View {
-        HStack(spacing: 8) {
-            Button {
-                installerPresentation = URLWrapper(url: nil)
-            } label: {
-                Label(l10n.t("安装 .exe / .msi", "Install .exe / .msi"), systemImage: "plus.app.fill")
+        HStack(spacing: 10) {
+            TextField(l10n.t("搜索名称、路径或容器…", "Search title, path, or prefix…"), text: $searchText)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(minWidth: 220, maxWidth: 340)
+
+            Picker("", selection: $filter) {
+                ForEach(LibraryFilter.allCases) { itemFilter in
+                    Text(itemFilter.title(l10n)).tag(itemFilter)
+                }
             }
-            .buttonStyle(.borderedProminent)
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 230)
             .controlSize(.small)
 
-            Button {
-                folderPresentation = URLWrapper(url: nil)
-            } label: {
-                Label(l10n.t("导入绿色文件夹", "Link Portable Folder"), systemImage: "folder.badge.plus")
-            }
-            .controlSize(.small)
-
-            Button {
-                showBatchScan = true
-            } label: {
-                Label(l10n.t("批量扫描导入", "Batch Scan"), systemImage: "magnifyingglass.circle")
-            }
-            .controlSize(.small)
+            Text(l10n.t("共 \(visibleItemCount) 项", "\(visibleItemCount) items"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             Spacer(minLength: 8)
 
             Button {
                 showLiveLog.toggle()
             } label: {
-                Label(
-                    l10n.t("实时日志", "Live Log"),
-                    systemImage: showLiveLog ? "terminal.fill" : "terminal"
-                )
+                Image(systemName: showLiveLog ? "terminal.fill" : "terminal")
             }
+            .buttonStyle(.borderless)
             .controlSize(.small)
+            .help(l10n.t("实时日志", "Live Log"))
 
             Button {
                 let extra = Array(Set(store.items.compactMap {
@@ -325,53 +326,48 @@ struct LibraryView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
+            .buttonStyle(.borderless)
             .controlSize(.small)
             .disabled(service.isBusy)
+
+            Menu {
+                Button(l10n.t("安装 .exe / .msi", "Install .exe / .msi")) {
+                    installerPresentation = URLWrapper(url: nil)
+                }
+                Button(l10n.t("导入绿色文件夹", "Link Portable Folder")) {
+                    folderPresentation = URLWrapper(url: nil)
+                }
+                Button(l10n.t("批量扫描导入", "Batch Scan")) {
+                    showBatchScan = true
+                }
+                Divider()
+                if steamInstalled {
+                    Button(l10n.t("同步 Steam 游戏", "Sync Steam Games")) {
+                        Task { _ = await service.syncSteamLibrary(into: store) }
+                    }
+                    Button(l10n.t("打开 Steam", "Open Steam")) {
+                        Task { _ = await service.launchManagedSteam() }
+                    }
+                } else {
+                    Button(l10n.t("安装 Steam", "Install Steam")) {
+                        Task { _ = await service.installSteam() }
+                    }
+                }
+            } label: {
+                Label(l10n.t("添加", "Add"), systemImage: "plus")
+            }
+            .menuStyle(.borderlessButton)
+            .controlSize(.small)
+            .disabled(service.isBusy || service.isSteamBusy)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private var filterBar: some View {
-        HStack(spacing: 10) {
-            Picker("", selection: $filter) {
-                ForEach(LibraryFilter.allCases) { f in
-                    Text(f.title(l10n)).tag(f)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 260)
-            .controlSize(.small)
-
-            TextField(l10n.t("搜索名称、路径或容器…", "Search title, path, or prefix…"), text: $searchText)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
-                .frame(maxWidth: 280)
-
-            Spacer(minLength: 0)
-
-            Text(l10n.t("共 \(filteredItems.count) 项", "\(filteredItems.count) items"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Picker("", selection: $viewMode) {
-                Image(systemName: "square.grid.2x2").tag(LibraryViewMode.grid)
-                Image(systemName: "list.bullet").tag(LibraryViewMode.list)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 78)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-    }
-
     @ViewBuilder
     private var mainCanvas: some View {
-        if filteredItems.isEmpty {
+        if filteredItems.isEmpty && !showsSteamCard {
             VStack(spacing: 14) {
                 ContentUnavailableView(
                     store.items.isEmpty
@@ -400,25 +396,94 @@ struct LibraryView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if viewMode == .grid {
+        } else {
             ScrollView {
                 LazyVGrid(columns: gridColumns, spacing: 12) {
+                    if showsSteamCard {
+                        steamLibraryCard
+                    }
                     ForEach(filteredItems) { item in
                         gridCard(item)
                     }
                 }
                 .padding(14)
             }
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(filteredItems) { item in
-                        listRow(item)
-                    }
+        }
+    }
+
+    private var steamLibraryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.blue.opacity(0.16))
+                    Image(systemName: "gamecontroller.fill")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(.blue)
                 }
-                .padding(14)
+                .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Steam")
+                        .font(.headline)
+                    HStack(spacing: 5) {
+                        BadgeChip(text: l10n.t("游戏", "Game"), tint: .indigo)
+                        BadgeChip(text: "D3DMetal-x86", tint: .blue)
+                        if service.steamStatus?.proxyInstalled == true {
+                            BadgeChip(text: l10n.t("兼容层就绪", "Compatibility Ready"), tint: .green)
+                        }
+                    }
+                    Text(l10n.t("Port86 管理的 Windows Steam 容器", "Port86-managed Windows Steam container"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if let root = service.steamStatus?.steamRoot {
+                Text(root)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    showLiveLog = true
+                    Task { _ = await service.launchManagedSteam() }
+                } label: {
+                    Label(l10n.t("启动", "Launch"), systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(service.isSteamBusy)
+
+                Button {
+                    Task { _ = await service.syncSteamLibrary(into: store) }
+                } label: {
+                    Label(l10n.t("同步", "Sync"), systemImage: "arrow.triangle.2.circlepath")
+                }
+                .controlSize(.small)
+                .disabled(service.isSteamBusy)
+
+                Spacer(minLength: 4)
+
+                if service.isSteamBusy {
+                    ProgressView().controlSize(.small)
+                }
             }
         }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
     }
 
     private func itemIconView(_ item: LibraryItem, size: CGFloat) -> some View {
@@ -670,69 +735,6 @@ struct LibraryView: View {
         Divider()
         Button(l10n.t("从库中移除", "Remove from Library"), role: .destructive) {
             store.delete(id: item.id)
-        }
-    }
-
-    private func listRow(_ item: LibraryItem) -> some View {
-        let isRunningThis = service.isItemRunning(item.id)
-        let issue = service.itemHealthIssue(item)
-        return HStack(spacing: 10) {
-            itemIconView(item, size: 32)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    if let issue {
-                        BadgeChip(text: issue.badgeText(l10n), tint: .red)
-                    }
-                    BadgeChip(text: item.category.title(l10n), tint: item.category == .game ? .indigo : .teal)
-                    BadgeChip(text: item.graphicsBackend.title(l10n), tint: backendTint(item.graphicsBackend))
-                    if !item.locale.isEmpty {
-                        BadgeChip(text: localeShortBadge(item.locale), tint: .blue)
-                    }
-                }
-                Text("\(containerLabel(item)) · \(item.exePath)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 8)
-            if isRunningThis {
-                Button(role: .destructive) {
-                    Task { await service.forceStopLibraryItem(item) }
-                } label: {
-                    Label(l10n.t("停止", "Stop"), systemImage: "stop.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            } else if issue != nil {
-                Button(l10n.t("定位…", "Locate…")) { editingItem = item }.controlSize(.small)
-            } else {
-                Button {
-                    showLiveLog = true
-                    service.launchLibraryItem(item, store: store)
-                } label: {
-                    Label(l10n.t("启动", "Launch"), systemImage: "play.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
-            Button(l10n.t("配置", "Edit")) { editingItem = item }.controlSize(.small)
-            Button(l10n.t("目录", "Dir")) { service.revealItemDirectory(item) }.controlSize(.small)
-            Button(role: .destructive) {
-                store.delete(id: item.id)
-            } label: {
-                Image(systemName: "trash")
-            }
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
-        .contextMenu {
-            itemContextMenu(item)
         }
     }
 

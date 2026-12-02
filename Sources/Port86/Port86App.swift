@@ -88,8 +88,8 @@ struct Port86App: App {
                 guard let nextTab else { return }
                 selectedRoute = switch nextTab {
                 case .library: .library
-                case .engines: .containers
-                case .cache, .doctor: .settings
+                case .containers: .containers
+                case .settings, .cache, .doctor: .settings
                 }
                 service.requestedTab = nil
             }

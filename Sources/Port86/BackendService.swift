@@ -180,7 +180,7 @@ final class BackendService: ObservableObject {
     @Published var detectedLocaleEmulatorHint: Bool = false
 
     @Published var requestedTab: PatcherTab?
-    @Published var requestedEngineSection: EngineSection?
+    @Published var requestedSettingsSection: SettingsSection?
 
     @Published var steamStatus: SteamStatus?
     @Published var steamScanResponse: SteamScanResponse?
@@ -249,18 +249,17 @@ final class BackendService: ObservableObject {
     }
 
     func navigateToEngines() {
-        requestedEngineSection = .engines
-        requestedTab = .engines
+        requestedSettingsSection = .engines
+        requestedTab = .settings
     }
 
     func navigateToPrefixes() {
-        requestedEngineSection = .prefixes
-        requestedTab = .engines
+        requestedTab = .containers
     }
 
     func navigateToLayers() {
-        requestedEngineSection = .layers
-        requestedTab = .engines
+        requestedSettingsSection = .layers
+        requestedTab = .settings
     }
 
     func isLayerInstalled(_ backend: GraphicsBackend) -> Bool {
@@ -1473,6 +1472,36 @@ final class BackendService: ObservableObject {
         }
         await refreshPrefixes()
         return res.exitCode == 0
+    }
+
+    func applyPrefixDLLOverrides(
+        prefixPath: String,
+        wineRoot: String?,
+        specifications: String
+    ) async -> Bool {
+        let specs = specifications
+            .split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !specs.isEmpty else { return true }
+        var args = [
+            "prefix", "dll-overrides",
+            "--prefix", prefixPath,
+            "--json",
+        ]
+        if let wineRoot, !wineRoot.isEmpty {
+            args.insert(contentsOf: ["--wine", wineRoot], at: 3)
+        }
+        for spec in specs {
+            args.insert(contentsOf: ["--set", spec], at: args.count - 1)
+        }
+        let res = await runCLIStreaming(arguments: args)
+        if res.exitCode != 0 {
+            lastError = res.stderr.isEmpty ? res.stdout : res.stderr
+            return false
+        }
+        await refreshPrefixes()
+        return true
     }
 
     func autoFixDetectedVerbs(for item: LibraryItem?) async {

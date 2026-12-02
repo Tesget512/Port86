@@ -78,6 +78,7 @@ public struct SteamStatus: Codable, Equatable, Sendable {
     public let steamRoot: String?
     public let updatesPaused: Bool
     public let patchedHelpers: Int
+    public let proxyInstalled: Bool?
     public let games: Int
 
     enum CodingKeys: String, CodingKey {
@@ -85,6 +86,7 @@ public struct SteamStatus: Codable, Equatable, Sendable {
         case steamRoot = "steam_root"
         case updatesPaused = "updates_paused"
         case patchedHelpers = "patched_helpers"
+        case proxyInstalled = "proxy_installed"
         case games
     }
 }

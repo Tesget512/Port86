@@ -17,10 +17,10 @@ public enum AppRoute: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
-    case patches
+    case engines
+    case layers
     case cache
     case diagnostics
-    case engineLayers
 
     public var id: String { rawValue }
 }

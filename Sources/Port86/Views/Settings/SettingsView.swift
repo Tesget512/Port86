@@ -6,7 +6,7 @@ struct SettingsView: View {
     @ObservedObject var store: LibraryStore
     @EnvironmentObject var l10n: L10n
 
-    @State private var section: SettingsSection = .engineLayers
+    @State private var section: SettingsSection = .engines
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,10 +15,10 @@ struct SettingsView: View {
                     .font(.title2.bold())
                 Spacer()
                 Picker("", selection: $section) {
-                    Text(l10n.t("CrossOver 补丁", "CrossOver Patches")).tag(SettingsSection.patches)
+                    Text(l10n.t("Wine 引擎", "Wine Engines")).tag(SettingsSection.engines)
+                    Text(l10n.t("图形转译层", "Graphics Layers")).tag(SettingsSection.layers)
                     Text(l10n.t("着色器缓存", "Shader Cache")).tag(SettingsSection.cache)
                     Text(l10n.t("硬件诊断", "Diagnostics")).tag(SettingsSection.diagnostics)
-                    Text(l10n.t("引擎与转译层", "Engines & Layers")).tag(SettingsSection.engineLayers)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
@@ -29,14 +29,26 @@ struct SettingsView: View {
             Divider()
 
             switch section {
-            case .patches:
-                BottlesView(service: service)
+            case .engines:
+                EngineSettingsView(service: service)
+            case .layers:
+                LayerSettingsView(service: service, store: store)
             case .cache:
                 CacheView(service: service)
             case .diagnostics:
                 DoctorView(service: service)
-            case .engineLayers:
-                EnginesAndPrefixesView(service: service, store: store)
+            }
+        }
+        .onChange(of: service.requestedSettingsSection) { _, requested in
+            if let requested {
+                section = requested
+                service.requestedSettingsSection = nil
+            }
+        }
+        .onAppear {
+            if let requested = service.requestedSettingsSection {
+                section = requested
+                service.requestedSettingsSection = nil
             }
         }
     }

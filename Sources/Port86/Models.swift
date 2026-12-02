@@ -2,7 +2,8 @@ import Foundation
 
 enum PatcherTab: String, CaseIterable, Identifiable {
     case library = "Library"
-    case engines = "Engines & Prefixes"
+    case containers = "Containers"
+    case settings = "Settings"
     case cache = "Shader Cache"
     case doctor = "Hardware Doctor"
 
@@ -11,7 +12,8 @@ enum PatcherTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .library: return "square.grid.2x2.fill"
-        case .engines: return "shippingbox.fill"
+        case .containers: return "shippingbox.fill"
+        case .settings: return "gearshape.fill"
         case .cache: return "internaldrive.fill"
         case .doctor: return "stethoscope"
         }
@@ -21,19 +23,12 @@ enum PatcherTab: String, CaseIterable, Identifiable {
     func title(_ l10n: L10n) -> String {
         switch self {
         case .library: return l10n.t("应用与游戏库", "Library")
-        case .engines: return l10n.t("引擎与容器", "Engines & Prefixes")
+        case .containers: return l10n.t("容器", "Containers")
+        case .settings: return l10n.t("设置", "Settings")
         case .cache: return l10n.t("着色器缓存", "Shader Cache")
         case .doctor: return l10n.t("硬件诊断", "Hardware Doctor")
         }
     }
-}
-
-enum EngineSection: Int, CaseIterable, Identifiable {
-    case prefixes = 0
-    case engines = 1
-    case layers = 2
-    case crossover = 3
-    var id: Int { rawValue }
 }
 
 struct AppLocaleOption: Identifiable, Hashable {
