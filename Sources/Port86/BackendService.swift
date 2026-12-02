@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 struct CLIResult: Sendable {
@@ -1062,14 +1063,40 @@ final class BackendService: ObservableObject {
     }
 
     func deletePrefixDirectory(path: String) async -> Bool {
-        let target = URL(fileURLWithPath: path).standardizedFileURL
-        guard !target.path.contains("/Applications/CrossOver.app") else {
-            lastError = "Refusing to touch CrossOver.app"
+        let fm = FileManager.default
+        let allowedRoot = defaultPrefixesRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let rawTarget = URL(fileURLWithPath: path).standardizedFileURL
+        if let vals = try? rawTarget.resourceValues(forKeys: [.isSymbolicLinkKey]),
+           vals.isSymbolicLink == true {
+            lastError = "Refusing to delete symbolic link prefix path: \(rawTarget.path)"
             return false
         }
-        await launchPrefixTool(prefixPath: target.path, wineRoot: nil, crossoverBottle: nil, tool: "kill")
+        let resolvedTarget = rawTarget.resolvingSymlinksInPath()
+        let allowedBase = allowedRoot.path.hasSuffix("/") ? allowedRoot.path : allowedRoot.path + "/"
+        guard resolvedTarget.path.hasPrefix(allowedBase),
+              resolvedTarget.path != allowedRoot.path,
+              !resolvedTarget.path.contains("/Applications/CrossOver.app") else {
+            lastError = "Refusing to delete directory outside Port86 Prefixes: \(resolvedTarget.path)"
+            return false
+        }
+
+        await launchPrefixTool(prefixPath: resolvedTarget.path, wineRoot: nil, crossoverBottle: nil, tool: "kill")
+
+        // Detach symlinks under drive_c/Port86Apps (and Program Files*) by unlinking ONLY the symlink entry itself.
+        let driveC = resolvedTarget.appendingPathComponent("drive_c", isDirectory: true)
+        for sub in ["Port86Apps", "Program Files", "Program Files (x86)"] {
+            let parentDir = driveC.appendingPathComponent(sub, isDirectory: true)
+            if let children = try? fm.contentsOfDirectory(at: parentDir, includingPropertiesForKeys: [.isSymbolicLinkKey], options: []) {
+                for child in children {
+                    if let rv = try? child.resourceValues(forKeys: [.isSymbolicLinkKey]), rv.isSymbolicLink == true {
+                        _ = Darwin.unlink(child.path)
+                    }
+                }
+            }
+        }
+
         do {
-            try FileManager.default.removeItem(at: target)
+            try fm.trashItem(at: resolvedTarget, resultingItemURL: nil)
             await refreshPrefixes()
             return true
         } catch {
@@ -1199,6 +1226,14 @@ final class BackendService: ObservableObject {
         }
         if result.exitCode != 0 && !wasCancelled {
             lastError = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return InstallAppResponse(
+                ok: false,
+                installerExitCode: Int(result.exitCode),
+                root: mode == .customWine ? prefixPath : "",
+                newLnkCount: 0,
+                isFallback: false,
+                discoveredApps: []
+            )
         }
         return nil
     }

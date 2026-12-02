@@ -938,6 +938,7 @@ struct InstallAppResponse: Codable {
     let installerExitCode: Int
     let root: String
     let newLnkCount: Int
+    let isFallback: Bool
     let discoveredApps: [DiscoveredShortcut]
 
     enum CodingKeys: String, CodingKey {
@@ -945,7 +946,34 @@ struct InstallAppResponse: Codable {
         case installerExitCode = "installer_exit_code"
         case root
         case newLnkCount = "new_lnk_count"
+        case isFallback = "is_fallback"
         case discoveredApps = "discovered_apps"
+    }
+
+    init(
+        ok: Bool,
+        installerExitCode: Int,
+        root: String,
+        newLnkCount: Int,
+        isFallback: Bool = false,
+        discoveredApps: [DiscoveredShortcut]
+    ) {
+        self.ok = ok
+        self.installerExitCode = installerExitCode
+        self.root = root
+        self.newLnkCount = newLnkCount
+        self.isFallback = isFallback
+        self.discoveredApps = discoveredApps
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        installerExitCode = try c.decodeIfPresent(Int.self, forKey: .installerExitCode) ?? 0
+        root = try c.decodeIfPresent(String.self, forKey: .root) ?? ""
+        newLnkCount = try c.decodeIfPresent(Int.self, forKey: .newLnkCount) ?? 0
+        isFallback = try c.decodeIfPresent(Bool.self, forKey: .isFallback) ?? false
+        discoveredApps = try c.decodeIfPresent([DiscoveredShortcut].self, forKey: .discoveredApps) ?? []
     }
 }
 

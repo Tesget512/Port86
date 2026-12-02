@@ -67,18 +67,21 @@ struct EnginesAndPrefixesView: View {
             CreatePrefixSheet(service: service)
         }
         .confirmationDialog(
-            l10n.t("删除独立 Wine 容器？", "Delete Wine Prefix?"),
+            l10n.t("将独立 Wine 容器移至废纸篓？", "Move Wine Prefix to Trash?"),
             isPresented: $confirmDeletePrefix,
             titleVisibility: .visible
         ) {
-            Button(l10n.t("永久删除容器文件夹", "Delete Prefix Folder"), role: .destructive) {
+            Button(l10n.t("移至废纸篓（保留外部绿色目录）", "Move to Trash (Keeps Linked Folders)"), role: .destructive) {
                 if let p = selectedPrefix {
                     Task { _ = await service.deletePrefixDirectory(path: p.path) }
                 }
             }
             Button(l10n.t("取消", "Cancel"), role: .cancel) {}
         } message: {
-            Text(selectedPrefix?.path ?? "")
+            Text(l10n.t(
+                "仅将容器目录移入 macOS 废纸篓，并先解除 Port86Apps/ 下的符号链接，不会删除外部原始绿色文件夹：\n\(selectedPrefix?.path ?? "")",
+                "Detaches symlinks under Port86Apps/ first and moves only the prefix to Trash without touching external folders:\n\(selectedPrefix?.path ?? "")"
+            ))
         }
         .onChange(of: service.selectedPrefixPath) { _, _ in
             if let p = selectedPrefix {

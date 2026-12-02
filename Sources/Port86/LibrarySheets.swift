@@ -202,7 +202,7 @@ struct InstallExecutableSheet: View {
                                 .textFieldStyle(.roundedBorder)
                         }
                         HStack(spacing: 12) {
-                            Toggle(l10n.t("注入 macOS 中日韩字库（防方块乱码）", "Offline macOS CJK/JP Fonts"), isOn: $cjkFonts)
+                            Toggle(l10n.t("开源 Noto CJK 字库 + 平滑", "Open-Source Noto CJK + Smoothing"), isOn: $cjkFonts)
                                 .font(.caption)
                             Picker("DPI:", selection: $dpi) {
                                 Text("96 (100%)").tag(96)
@@ -263,16 +263,53 @@ struct InstallExecutableSheet: View {
     }
 
     private func discoveredSection(_ resp: InstallAppResponse) -> some View {
-        GroupBox(l10n.t("4. 捕获到的新增快捷方式 / 主程序 (\(resp.discoveredApps.count))", "4. Discovered Shortcuts / Executables (\(resp.discoveredApps.count))")) {
-            VStack(alignment: .leading, spacing: 6) {
-                if resp.discoveredApps.isEmpty {
-                    Text(l10n.t(
-                        "安装进程已结束，但未捕获到新的 .lnk 快捷方式或 Program Files 程序目录。你可以改用「导入绿色文件夹」或在容器 drive_c 中手动添加。",
-                        "Installer finished without new .lnk shortcuts or Program Files directories. Use 'Link Portable Folder' or pick an executable manually."
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                } else {
+        GroupBox(l10n.t("4. 安装结果与捕获到的程序 (\(resp.discoveredApps.count))", "4. Install Result & Discovered Apps (\(resp.discoveredApps.count))")) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: resp.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                        .foregroundStyle(resp.ok ? .green : .red)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(
+                            resp.ok
+                                ? l10n.t("安装程序已完成 (退出码 \(resp.installerExitCode))", "Installer finished successfully (exit code \(resp.installerExitCode))")
+                                : l10n.t("安装程序异常退出 (退出码 \(resp.installerExitCode))", "Installer exited with error (code \(resp.installerExitCode))")
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(resp.ok ? .green : .red)
+
+                        if !resp.ok {
+                            Text(l10n.t("请展开下方安装输出日志排查原因；如主程序已写入容器，仍可点击重新扫描或手动选择 .exe。", "Check the output log below; you can still rescan or pick an .exe manually."))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        } else if resp.discoveredApps.isEmpty {
+                            Text(l10n.t(
+                                "未在容器内检测到新增快捷方式或主程序（如为静默覆盖、驱动组件或安装到自定义路径），可点击下方「手动选择 .exe 入库」。",
+                                "No new shortcuts or Program Files executables detected. Use 'Pick .exe Manually' or 'Rescan Container' below."
+                            ))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        } else if resp.isFallback {
+                            Text(l10n.t(
+                                "未检测到全新快捷方式，已列出容器内已有/更新后的可用程序供勾选入库。",
+                                "No brand-new shortcuts detected; listing existing/updated programs in the container for selection."
+                            ))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        } else {
+                            Text(l10n.t(
+                                "已自动捕获新增或本次覆盖更新的程序，请确认勾选并点击右下角「将选中项收入应用库」。",
+                                "Captured new or updated executables; review the selection and click 'Add Selected to Library'."
+                            ))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 6).fill((resp.ok ? Color.green : Color.red).opacity(0.12)))
+
+                if !resp.discoveredApps.isEmpty {
                     ForEach(resp.discoveredApps) { sc in
                         Toggle(isOn: Binding(
                             get: { selectedShortcutIDs.contains(sc.id) },
@@ -290,6 +327,21 @@ struct InstallExecutableSheet: View {
                         }
                     }
                 }
+
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await completeAndScanNow() }
+                    } label: {
+                        Label(l10n.t("重新扫描容器", "Rescan Container"), systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        Task { await pickManualExecutableAndAdd() }
+                    } label: {
+                        Label(l10n.t("手动选择 .exe 入库…", "Pick .exe Manually…"), systemImage: "folder.badge.plus")
+                    }
+                    Spacer()
+                }
+                .controlSize(.small)
             }
             .padding(6)
         }
@@ -401,8 +453,45 @@ struct InstallExecutableSheet: View {
             crossoverBottle: mode == .crossoverBottle ? selectedBottle : nil
         ) {
             installResponse = res
-            selectedShortcutIDs = Set(res.discoveredApps.map(\.id))
+            selectedShortcutIDs = (!res.isFallback || res.discoveredApps.count <= 3)
+                ? Set(res.discoveredApps.map(\.id))
+                : []
         }
+    }
+
+    private func pickManualExecutableAndAdd() async {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "exe") ?? .data]
+        if mode == .customWine, !effectivePrefixPath.isEmpty {
+            let dc = URL(fileURLWithPath: effectivePrefixPath).appendingPathComponent("drive_c", isDirectory: true)
+            if FileManager.default.fileExists(atPath: dc.path) {
+                panel.directoryURL = dc
+            }
+        }
+        guard panel.runModal() == .OK, let exeURL = panel.url else { return }
+        let itemID = UUID()
+        let title = exeURL.deletingPathExtension().lastPathComponent
+        let iconOut = store.iconDestinationPath(for: itemID)
+        let gotIcon = await service.extractIcon(exeHostPath: exeURL.path, outPngPath: iconOut)
+        let item = LibraryItem(
+            id: itemID,
+            title: title,
+            category: category,
+            exePath: exeURL.path,
+            workingDir: exeURL.deletingLastPathComponent().path,
+            iconPath: gotIcon ? iconOut : "",
+            runnerMode: mode,
+            selectedBottle: selectedBottle,
+            wineRoot: wineRoot,
+            winePrefix: mode == .customWine ? effectivePrefixPath : "",
+            graphicsBackend: backend,
+            locale: localeCode
+        )
+        store.add(item)
+        dismiss()
     }
 
     private var effectivePrefixPath: String {
@@ -439,7 +528,9 @@ struct InstallExecutableSheet: View {
         )
         installResponse = res
         if let res {
-            selectedShortcutIDs = Set(res.discoveredApps.map(\.id))
+            selectedShortcutIDs = (!res.isFallback || res.discoveredApps.count <= 3)
+                ? Set(res.discoveredApps.map(\.id))
+                : []
         }
     }
 
@@ -600,6 +691,20 @@ struct ImportFolderSheet: View {
                                 Text(l10n.t("应用名称：", "Title:")).font(.caption).frame(width: 72, alignment: .leading)
                                 TextField("App Name", text: $appTitle).textFieldStyle(.roundedBorder)
                             }
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "exclamationmark.shield.fill")
+                                    .foregroundStyle(.orange)
+                                    .font(.caption)
+                                Text(l10n.t(
+                                    "安全提示：通过符号链接映射进容器（零拷贝），请勿在 Windows 卸载器中删除 C:\\Port86Apps 下的对应目录，否则会影响原文件夹。在 Port86 中删除容器会自动先解除软链并移入废纸篓，不会波及原文件夹。",
+                                    "Safety Note: Mapped into C:\\Port86Apps via symlink (zero-copy). Do not delete that folder inside a Windows uninstaller, as it affects the original folder. Deleting a Port86 prefix detaches symlinks first and moves only the prefix to Trash."
+                                ))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(7)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.10)))
                         }
                         .padding(6)
                     }
@@ -624,7 +729,7 @@ struct ImportFolderSheet: View {
                                         Text("\(eng.name) (v\(eng.version))").tag(eng.wineRoot)
                                     }
                                 }
-                                Toggle(l10n.t("新建独立容器（自动注入 macOS 中日韩字库）", "Create New Prefix (with Offline macOS CJK/JP Fonts)"), isOn: $createNewPrefix)
+                                Toggle(l10n.t("新建独立容器（自动配置开源 Noto CJK 字库 + 平滑）", "Create New Prefix (Open-Source Noto CJK + Smoothing)"), isOn: $createNewPrefix)
                                     .font(.caption)
                                 if createNewPrefix {
                                     HStack(spacing: 8) {
