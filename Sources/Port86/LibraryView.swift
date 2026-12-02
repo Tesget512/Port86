@@ -379,8 +379,8 @@ struct LibraryView: View {
                     description: Text(
                         store.items.isEmpty
                         ? l10n.t(
-                            "支持运行安装包并自动抓取快捷方式，或零拷贝符号链接任意免安装文件夹并智能递归查找主程序；创建容器时自动配置开源中/日文 TrueType 字库（霞鹜新晰黑）以消除方块乱码。韩文需导入自定义字体或运行 winetricks cjkfonts。",
-                            "Install .exe/.msi setups with automatic shortcut capture, or zero-copy symlink any portable folder with smart recursive .exe discovery and the Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus). Korean requires importing custom fonts or running winetricks cjkfonts."
+                            "支持运行安装包并自动抓取快捷方式，或零拷贝符号链接任意免安装文件夹并智能递归查找主程序；创建容器时自动配置开源中/日文 TrueType 字库（霞鹜新晰黑），改善中/日文缺字显示。韩文需导入自定义字体或运行 winetricks cjkfonts。",
+                            "Install .exe/.msi setups with automatic shortcut capture, or zero-copy symlink any portable folder with smart recursive .exe discovery and the Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) to improve Chinese/Japanese glyph coverage. Korean requires importing custom fonts or running winetricks cjkfonts."
                         )
                         : l10n.t("尝试更改筛选分类或搜索关键字。", "Try changing the category filter or search query.")
                     )
@@ -613,7 +613,7 @@ struct LibraryView: View {
                 }
             }
         }
-        Menu(l10n.t("字体方案 / 修复乱码", "Font Setup & Text Fix")) {
+        Menu(l10n.t("字体方案 / 修复乱码", "Font Setup & Missing-Glyph Fix")) {
             Button(l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑（推荐）", "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing (Recommended)")) {
                 showLiveLog = true
                 Task {

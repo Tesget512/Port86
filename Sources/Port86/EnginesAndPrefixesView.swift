@@ -289,7 +289,7 @@ struct EnginesAndPrefixesView: View {
                                     )
                                     CompactInfoRow(
                                         label: l10n.t("当前字体方案", "Font Setup"),
-                                        value: "\(l10n.t(pref.resolvedFontMode.labelZh, pref.resolvedFontMode.labelEn)) · \(l10n.t(pref.resolvedFontSmooth.labelZh, pref.resolvedFontSmooth.labelEn)) (\(l10n.t("\(pref.cjkFontsFiles.count) 中/日文字库 + \(pref.customFonts.count) 自定义", "\(pref.cjkFontsFiles.count) Chinese/Japanese + \(pref.customFonts.count) custom"))",
+                                        value: "\(l10n.t(pref.resolvedFontMode.labelZh, pref.resolvedFontMode.labelEn)) · \(l10n.t(pref.resolvedFontSmooth.labelZh, pref.resolvedFontSmooth.labelEn)) (\(l10n.t("\(pref.cjkFontsFiles.count) 个中/日文字库 + \(pref.customFonts.count) 个自定义字体", "\(pref.cjkFontsFiles.count) Chinese/Japanese fonts + \(pref.customFonts.count) custom fonts"))",
                                         valueColor: pref.resolvedFontMode == .reset ? .secondary : (pref.cjkFontsPresent ? .green : .orange)
                                     )
                                     CompactInfoRow(label: l10n.t("当前 DPI", "DPI"), value: "\(pref.dpi)")
@@ -533,8 +533,8 @@ struct EnginesAndPrefixesView: View {
                                             number: "①",
                                             title: l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）+ 字体平滑（推荐）", "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Font Smoothing (Recommended)"),
                                             subtitle: l10n.t(
-                                                "自动缓存开源中/日文 TrueType 字库（霞鹜新晰黑）LXGWNeoXiHeiPlus.ttf 并复制进容器 Fonts/，注册 TrueType 字体表与最小 FontLink / MS Shell Dlg 回退（零暴力 Replacements），同时清理旧版 .otf 与 macOS .ttc 软链。韩文需导入自定义字体或运行 winetricks cjkfonts。",
-                                                "Caches the Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus), LXGWNeoXiHeiPlus.ttf, into Fonts/ with TrueType registration, minimal FontLink & MS Shell Dlg fallback (zero Replacements), and removes legacy .otf and macOS .ttc symlinks. Korean requires importing custom fonts or running winetricks cjkfonts."
+                                                "首次使用时下载并缓存开源中/日文 TrueType 字库（霞鹜新晰黑）LXGWNeoXiHeiPlus.ttf，复制进容器 Fonts/，注册 TrueType 字体表与最小 FontLink / MS Shell Dlg 回退（零暴力 Replacements），同时清理旧版 .otf 与 macOS .ttc 软链。韩文需导入自定义字体或运行 winetricks cjkfonts。",
+                                                "Downloads and caches the Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus), LXGWNeoXiHeiPlus.ttf, on first use and copies it into Fonts/ with TrueType registration, minimal FontLink & MS Shell Dlg fallback (zero Replacements), while removing legacy .otf and macOS .ttc symlinks. Korean requires importing custom fonts or running winetricks cjkfonts."
                                             ),
                                             isActive: pref.resolvedFontMode == .noto
                                         ) {
@@ -638,7 +638,7 @@ struct EnginesAndPrefixesView: View {
                                                     .textFieldStyle(.roundedBorder)
                                                     .frame(maxWidth: 240)
 
-                                                    Toggle(l10n.t("显示内置中/日文字库（霞鹜新晰黑）", "Show Bundled Chinese/Japanese Fonts (LXGW Neo XiHei Plus)"), isOn: $showBuiltinFonts)
+                                                    Toggle(l10n.t("显示已缓存的中/日文字库（霞鹜新晰黑）", "Show Cached Chinese/Japanese Fonts (LXGW Neo XiHei Plus)"), isOn: $showBuiltinFonts)
                                                         .toggleStyle(.checkbox)
                                                         .font(.caption2)
 
@@ -660,8 +660,8 @@ struct EnginesAndPrefixesView: View {
                                                 }
                                                 if visibleFonts.isEmpty {
                                                     Text(l10n.t(
-                                                        "没有匹配的已安装字体。勾选「显示内置中/日文字库（霞鹜新晰黑）」可查看内置字体，或从上方方案 ② 导入字体。",
-                                                        "No matching fonts. Toggle 'Show Bundled Chinese/Japanese Fonts (LXGW Neo XiHei Plus)' or import fonts via Option ② above."
+                                                        "没有匹配的已安装字体。勾选「显示已缓存的中/日文字库（霞鹜新晰黑）」可查看缓存字体，或从上方方案 ② 导入字体。",
+                                                        "No matching fonts. Toggle 'Show Cached Chinese/Japanese Fonts (LXGW Neo XiHei Plus)' or import fonts via Option ② above."
                                                     ))
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
@@ -1386,10 +1386,14 @@ struct CreatePrefixSheet: View {
                 }
             }
 
-            Toggle(l10n.t("自动配置开源中/日文 TrueType 字库（霞鹜新晰黑）+ 字体平滑（推荐，零暴力替换）", "Provision Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Font Smoothing (Recommended, Zero Replacements)"), isOn: $cjkFonts)
-            Text(l10n.t("韩文需导入自定义字体或运行 winetricks cjkfonts。", "Korean requires importing custom fonts or running winetricks cjkfonts."))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            SettingToggleRow(
+                title: l10n.t("霞鹜新晰黑中/日文字库", "LXGW Neo XiHei Chinese/Japanese Fonts"),
+                subtitle: l10n.t(
+                    "首次使用自动下载缓存开源 TrueType 字库并启用字体平滑（推荐，零暴力替换）。韩文需导入自定义字体或运行 winetricks cjkfonts。",
+                    "Downloads and caches the open-source TrueType font on first use and applies font smoothing (Recommended, Zero Replacements). Korean requires importing custom fonts or running winetricks cjkfonts."
+                ),
+                isOn: $cjkFonts
+            )
 
             Picker(l10n.t("字体抗锯齿 (FontSmoothing)：", "Font Smoothing:"), selection: $fontSmooth) {
                 ForEach(FontSmoothMode.allCases) { sm in
