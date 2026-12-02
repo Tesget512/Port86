@@ -193,7 +193,7 @@ struct Port86App: App {
             case .library:
                 LibraryView(service: service, store: libraryStore)
             case .engines:
-                EnginesAndPrefixesView(service: service)
+                EnginesAndPrefixesView(service: service, store: libraryStore)
             case .cache:
                 CacheView(service: service)
             case .doctor:

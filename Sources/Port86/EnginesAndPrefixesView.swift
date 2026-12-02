@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct EnginesAndPrefixesView: View {
     @ObservedObject var service: BackendService
+    @ObservedObject var store: LibraryStore
     @EnvironmentObject var l10n: L10n
 
     @State private var section: EngineSection = .prefixes
@@ -19,6 +20,7 @@ struct EnginesAndPrefixesView: View {
     @State private var fontSearchText: String = ""
     @State private var selectedVerbs: Set<String> = ["vcrun2022", "d3dcompiler_47"]
     @State private var confirmDeletePrefix = false
+    @State private var pendingRemoveLayerKind: String? = nil
 
     private struct VerbCategoryGroup: Identifiable {
         let id: String
@@ -137,22 +139,10 @@ struct EnginesAndPrefixesView: View {
                 ClonePrefixSheet(service: service, sourcePrefix: p)
             }
         }
-        .confirmationDialog(
-            l10n.t("将独立 Wine 容器移至废纸篓？", "Move Wine Prefix to Trash?"),
-            isPresented: $confirmDeletePrefix,
-            titleVisibility: .visible
-        ) {
-            Button(l10n.t("移至废纸篓（保留外部绿色目录）", "Move to Trash (Keeps Linked Folders)"), role: .destructive) {
-                if let p = selectedPrefix {
-                    Task { _ = await service.deletePrefixDirectory(path: p.path) }
-                }
+        .sheet(isPresented: $confirmDeletePrefix) {
+            if let p = selectedPrefix {
+                DeletePrefixConfirmSheet(service: service, store: store, prefix: p)
             }
-            Button(l10n.t("取消", "Cancel"), role: .cancel) {}
-        } message: {
-            Text(l10n.t(
-                "仅将容器目录移入 macOS 废纸篓，并先解除 Port86Apps/ 下的符号链接，不会删除外部原始绿色文件夹：\n\(selectedPrefix?.path ?? "")",
-                "Detaches symlinks under Port86Apps/ first and moves only the prefix to Trash without touching external folders:\n\(selectedPrefix?.path ?? "")"
-            ))
         }
         .onChange(of: service.selectedPrefixPath) { _, _ in
             if let p = selectedPrefix {
@@ -761,10 +751,21 @@ struct EnginesAndPrefixesView: View {
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
                                             }
+                                            if service.canCancelPrefixTask {
+                                                Button(l10n.t("取消任务", "Cancel Task"), role: .destructive) {
+                                                    service.cancelActivePrefixTask()
+                                                }
+                                                .controlSize(.mini)
+                                            }
                                         }
                                         Spacer()
                                     }
                                     .controlSize(.small)
+
+                                    if service.isBusy && service.prefixTaskProgress > 0 {
+                                        ProgressView(value: service.prefixTaskProgress, total: 1.0)
+                                            .progressViewStyle(.linear)
+                                    }
 
                                     if service.winetricksStepTotal > 0 {
                                         VStack(alignment: .leading, spacing: 4) {
@@ -1069,6 +1070,32 @@ struct EnginesAndPrefixesView: View {
             }
             .padding(14)
         }
+        .confirmationDialog(
+            l10n.t("确认移除图形转译层？", "Remove Graphics Layer?"),
+            isPresented: Binding(
+                get: { pendingRemoveLayerKind != nil },
+                set: { if !$0 { pendingRemoveLayerKind = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let kind = pendingRemoveLayerKind {
+                Button(l10n.t("仍然移除 \(kind.uppercased())", "Remove \(kind.uppercased()) Anyway"), role: .destructive) {
+                    pendingRemoveLayerKind = nil
+                    Task { _ = await service.removeLayer(kind: kind) }
+                }
+            }
+            Button(l10n.t("取消", "Cancel"), role: .cancel) {
+                pendingRemoveLayerKind = nil
+            }
+        } message: {
+            if let kind = pendingRemoveLayerKind {
+                let count = store.items.filter { $0.graphicsBackend.rawValue == kind }.count
+                Text(l10n.t(
+                    "应用库中仍有 \(count) 个条目配置为使用 \(kind.uppercased())。移除后这些程序将无法启动，直到重新安装或切换渲染后端。",
+                    "\(count) library item(s) still reference \(kind.uppercased()). Removing it will prevent them from launching until reinstalled or switched."
+                ))
+            }
+        }
     }
 
     @ViewBuilder
@@ -1135,7 +1162,12 @@ struct EnginesAndPrefixesView: View {
                                 .controlSize(.small)
 
                                 Button(l10n.t("移除", "Remove"), role: .destructive) {
-                                    Task { _ = await service.removeLayer(kind: kind) }
+                                    let dependentCount = store.items.filter { $0.graphicsBackend.rawValue == kind }.count
+                                    if dependentCount > 0 {
+                                        pendingRemoveLayerKind = kind
+                                    } else {
+                                        Task { _ = await service.removeLayer(kind: kind) }
+                                    }
                                 }
                                 .controlSize(.small)
                                 .disabled(service.isInstallingLayer)
@@ -1376,19 +1408,52 @@ struct CreatePrefixSheet: View {
             }
 
             if service.isBusy {
-                VStack(alignment: .leading, spacing: 4) {
-                    ProgressView()
+                VStack(alignment: .leading, spacing: 6) {
+                    if service.prefixTaskProgress > 0 {
+                        ProgressView(value: service.prefixTaskProgress, total: 1.0)
+                            .progressViewStyle(.linear)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                    }
                     if !service.prefixTaskStatus.isEmpty {
                         Text(service.prefixTaskStatus)
-                            .font(.caption2)
+                            .font(.caption2.bold())
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            if !service.prefixTaskLog.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(service.prefixTaskLog)
+                                .font(.system(.caption2, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                                .textSelection(.enabled)
+                            Color.clear.frame(height: 1).id("createPrefixLogBottom")
+                        }
+                    }
+                    .frame(height: 140)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                    .onChange(of: service.prefixTaskLog) { _, _ in
+                        proxy.scrollTo("createPrefixLogBottom", anchor: .bottom)
                     }
                 }
             }
 
             HStack {
                 Spacer()
-                Button(l10n.t("取消", "Cancel")) { dismiss() }
+                Button(l10n.t("取消", "Cancel")) {
+                    if service.isBusy && service.canCancelPrefixTask {
+                        service.cancelActivePrefixTask()
+                    }
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
                 Button(l10n.t("创建", "Create")) {
                     Task {
                         let created = await service.createPrefix(
@@ -1409,12 +1474,106 @@ struct CreatePrefixSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 500)
+        .frame(width: 540)
         .onAppear {
             if wineRoot.isEmpty {
                 wineRoot = service.detectedWineEngines.first?.wineRoot ?? ""
             }
         }
+    }
+}
+
+struct DeletePrefixConfirmSheet: View {
+    @ObservedObject var service: BackendService
+    @ObservedObject var store: LibraryStore
+    let prefix: PrefixSummary
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var removeLinkedItems: Bool = true
+    @State private var isDeleting: Bool = false
+
+    private var affectedItems: [LibraryItem] {
+        store.items(forPrefixPath: prefix.path)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "trash.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(.red)
+                Text(l10n.t("将独立 Wine 容器移至废纸篓？", "Move Wine Prefix to Trash?"))
+                    .font(.headline)
+            }
+
+            Text(l10n.t(
+                "仅将容器目录移入 macOS 废纸篓，并先解除 Port86Apps/ 下的符号链接，绝不删除外部原始绿色文件夹：\n\(prefix.path)",
+                "Detaches symlinks under Port86Apps/ first and moves only the prefix to Trash without touching external folders:\n\(prefix.path)"
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if !affectedItems.isEmpty {
+                GroupBox(l10n.t("受影响的应用库条目 (\(affectedItems.count) 项)", "Affected Library Items (\(affectedItems.count))")) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(affectedItems) { item in
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "app.dashed")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text(item.title)
+                                            .font(.caption.weight(.medium))
+                                        Spacer()
+                                        Text(item.exePath)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 110)
+
+                        Toggle(
+                            l10n.t("同时从应用库移除以上 \(affectedItems.count) 个关联条目（推荐）", "Also remove these \(affectedItems.count) linked item(s) from Library (Recommended)"),
+                            isOn: $removeLinkedItems
+                        )
+                        .font(.caption.bold())
+                    }
+                    .padding(6)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button(l10n.t("取消", "Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isDeleting)
+                Button(l10n.t("移至废纸篓", "Move to Trash"), role: .destructive) {
+                    isDeleting = true
+                    Task {
+                        for item in affectedItems where service.isItemRunning(item.id) {
+                            await service.forceStopLibraryItem(item, killWineserver: false)
+                        }
+                        let ok = await service.deletePrefixDirectory(path: prefix.path)
+                        if ok && removeLinkedItems {
+                            store.deleteItems(forPrefixPath: prefix.path)
+                        }
+                        isDeleting = false
+                        if ok { dismiss() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isDeleting)
+            }
+        }
+        .padding(18)
+        .frame(width: 500)
     }
 }
 

@@ -42,6 +42,10 @@ struct LibraryView: View {
         !service.detectedWineEngines.isEmpty && service.prefixes.isEmpty && (service.bottlesResponse?.bottles.isEmpty ?? true)
     }
 
+    private var brokenItems: [LibraryItem] {
+        store.items.filter { service.itemHealthIssue($0) != nil }
+    }
+
     private var filteredItems: [LibraryItem] {
         store.items.filter { item in
             switch filter {
@@ -62,8 +66,29 @@ struct LibraryView: View {
         VStack(spacing: 0) {
             topToolbar
             Divider()
+            if let recovery = store.loadRecoveryWarning, !recovery.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(recovery)
+                        .font(.caption)
+                    Spacer()
+                    Button(l10n.t("知道了", "Dismiss")) {
+                        store.loadRecoveryWarning = nil
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.14))
+                Divider()
+            }
             if !hasAnyEngineOrBottle || needsDefaultPrefixGuide {
                 onboardingBanner
+                Divider()
+            }
+            if !brokenItems.isEmpty {
+                orphanedItemsBanner
                 Divider()
             }
             filterBar
@@ -157,6 +182,12 @@ struct LibraryView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
+                    if service.canCancelPrefixTask {
+                        Button(l10n.t("取消", "Cancel"), role: .destructive) {
+                            service.cancelActivePrefixTask()
+                        }
+                        .controlSize(.mini)
+                    }
                 }
                 Button {
                     let firstWine = service.detectedWineEngines.first?.wineRoot ?? ""
@@ -181,6 +212,27 @@ struct LibraryView: View {
             .padding(.vertical, 10)
             .background(Color.accentColor.opacity(0.10))
         }
+    }
+
+    private var orphanedItemsBanner: some View {
+        let count = brokenItems.count
+        return HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+            Text(l10n.t(
+                "检测到 \(count) 个失效库条目（目标容器或 .exe 可执行文件已缺失），建议重新定位或一键清理。",
+                "\(count) broken library item(s) detected (missing prefix, bottle, or .exe)."
+            ))
+            .font(.caption)
+            Spacer()
+            Button(l10n.t("一键清理失效条目 (\(count))", "Remove Broken (\(count))"), role: .destructive) {
+                store.deleteItems(ids: Set(brokenItems.map(\.id)))
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.red.opacity(0.10))
     }
 
     private func consumePendingURLs() {
@@ -410,6 +462,7 @@ struct LibraryView: View {
 
     private func gridCard(_ item: LibraryItem) -> some View {
         let isRunningThis = service.isItemRunning(item.id)
+        let issue = service.itemHealthIssue(item)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 itemIconView(item, size: 44)
@@ -419,6 +472,9 @@ struct LibraryView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     HStack(spacing: 5) {
+                        if let issue {
+                            BadgeChip(text: issue.badgeText(l10n), tint: .red)
+                        }
                         BadgeChip(
                             text: item.category.title(l10n),
                             tint: item.category == .game ? .indigo : .teal
@@ -453,6 +509,20 @@ struct LibraryView: View {
                         Label(l10n.t("强制停止", "Force Stop"), systemImage: "stop.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                } else if issue != nil {
+                    Button {
+                        editingItem = item
+                    } label: {
+                        Label(l10n.t("重新定位…", "Relocate…"), systemImage: "folder.badge.questionmark")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Button(role: .destructive) {
+                        store.delete(id: item.id)
+                    } label: {
+                        Label(l10n.t("移除", "Remove"), systemImage: "trash")
+                    }
                     .controlSize(.small)
                 } else {
                     Button {
@@ -603,6 +673,7 @@ struct LibraryView: View {
 
     private func listRow(_ item: LibraryItem) -> some View {
         let isRunningThis = service.isItemRunning(item.id)
+        let issue = service.itemHealthIssue(item)
         return HStack(spacing: 10) {
             itemIconView(item, size: 32)
             VStack(alignment: .leading, spacing: 2) {
@@ -610,6 +681,9 @@ struct LibraryView: View {
                     Text(item.title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                    if let issue {
+                        BadgeChip(text: issue.badgeText(l10n), tint: .red)
+                    }
                     BadgeChip(text: item.category.title(l10n), tint: item.category == .game ? .indigo : .teal)
                     BadgeChip(text: item.graphicsBackend.title(l10n), tint: backendTint(item.graphicsBackend))
                     if !item.locale.isEmpty {
@@ -631,6 +705,8 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+            } else if issue != nil {
+                Button(l10n.t("定位…", "Locate…")) { editingItem = item }.controlSize(.small)
             } else {
                 Button {
                     showLiveLog = true

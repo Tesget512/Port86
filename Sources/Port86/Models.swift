@@ -569,6 +569,21 @@ enum LaunchTargetMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum LibraryItemIssue: Equatable {
+    case missingPrefix
+    case missingBottle
+    case missingExecutable
+
+    @MainActor
+    func badgeText(_ l10n: L10n) -> String {
+        switch self {
+        case .missingPrefix: return l10n.t("容器已缺失", "Prefix Missing")
+        case .missingBottle: return l10n.t("瓶已缺失", "Bottle Missing")
+        case .missingExecutable: return l10n.t(".exe 已失效", ".exe Missing")
+        }
+    }
+}
+
 struct LibraryItem: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var title: String

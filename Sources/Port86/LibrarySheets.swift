@@ -8,8 +8,14 @@ func promptAndExportAppShortcut(for item: LibraryItem, service: BackendService, 
     panel.allowedContentTypes = [UTType.applicationBundle]
     panel.canCreateDirectories = true
     panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-    let safeTitle = item.title.replacingOccurrences(of: "/", with: "-")
-    panel.nameFieldStringValue = "\(safeTitle).app"
+    let safeTitle = item.title
+        .replacingOccurrences(of: "/", with: "-")
+        .replacingOccurrences(of: ":", with: "-")
+        .replacingOccurrences(of: "\n", with: " ")
+        .replacingOccurrences(of: "\r", with: " ")
+        .replacingOccurrences(of: "\0", with: "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    panel.nameFieldStringValue = "\(safeTitle.isEmpty ? "Port86App" : safeTitle).app"
     panel.message = l10n.t(
         "选择 .app 快捷方式导出位置（默认桌面，双击直接拉起程序）",
         "Choose where to save the standalone macOS .app shortcut"
@@ -643,6 +649,8 @@ struct InstallExecutableSheet: View {
                 return
             }
             targetPrefix = created.path
+            selectedPrefixPath = created.path
+            createNewPrefix = false
         }
         let itemID = UUID()
         let exeURL = URL(fileURLWithPath: exeURLString)
@@ -722,6 +730,9 @@ struct ImportFolderSheet: View {
     @State private var backend: GraphicsBackend = .d3dmetal
     @State private var localeCode: String = "zh_CN.UTF-8"
     @State private var isScanning: Bool = false
+    @State private var isCommitting: Bool = false
+    @State private var scannedPrefixPath: String = ""
+    @State private var inlineError: String? = nil
     @State private var scanResult: LinkFolderResponse?
     @State private var selectedCandidateID: String = ""
 
@@ -744,6 +755,20 @@ struct ImportFolderSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let err = inlineError, !err.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                            Text(err).font(.caption).foregroundStyle(.red)
+                            Spacer()
+                            Button { inlineError = nil } label: {
+                                Image(systemName: "xmark").font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.12)))
+                    }
+
                     if missingStandaloneWine {
                         HStack(spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -941,11 +966,14 @@ struct ImportFolderSheet: View {
             Divider()
             HStack {
                 Spacer()
+                if isCommitting {
+                    ProgressView().controlSize(.small)
+                }
                 Button(l10n.t("确认导入应用库", "Add to Library")) {
                     Task { await commitImport() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selectedCandidate == nil)
+                .disabled(selectedCandidate == nil || isCommitting)
             }
             .padding(14)
             .background(Color(nsColor: .controlBackgroundColor))
@@ -990,6 +1018,7 @@ struct ImportFolderSheet: View {
     }
 
     private func performLinkAndScan() async {
+        inlineError = nil
         isScanning = true
         defer { isScanning = false }
         var prefixTarget = effectivePrefixPath
@@ -1002,6 +1031,7 @@ struct ImportFolderSheet: View {
                 preset: preset,
                 noWinetricks: (preset == "none")
             ) else {
+                inlineError = service.lastError ?? l10n.t("创建目标 Wine 容器失败。", "Failed to create target Wine prefix.")
                 return
             }
             prefixTarget = created.path
@@ -1014,16 +1044,24 @@ struct ImportFolderSheet: View {
             sourceURL: URL(fileURLWithPath: folderPath),
             customName: appTitle
         )
+        guard let res else {
+            inlineError = service.lastError ?? l10n.t("映射文件夹或扫描可执行文件失败。", "Failed to link folder and scan executables.")
+            return
+        }
+        scannedPrefixPath = (mode == .customWine) ? prefixTarget : ""
         scanResult = res
-        if let rec = res?.recommended {
+        if let rec = res.recommended {
             selectedCandidateID = rec.id
-        } else if let first = res?.candidates.first {
+        } else if let first = res.candidates.first {
             selectedCandidateID = first.id
         }
     }
 
     private func commitImport() async {
-        guard let cand = selectedCandidate else { return }
+        guard !isCommitting, let cand = selectedCandidate else { return }
+        isCommitting = true
+        defer { isCommitting = false }
+        let targetPrefix = scannedPrefixPath.isEmpty ? effectivePrefixPath : scannedPrefixPath
         let itemID = UUID()
         let iconOut = store.iconDestinationPath(for: itemID)
         let gotIcon = await service.extractIcon(exeHostPath: cand.path, outPngPath: iconOut)
@@ -1040,7 +1078,7 @@ struct ImportFolderSheet: View {
             runnerMode: mode,
             selectedBottle: selectedBottle,
             wineRoot: wineRoot,
-            winePrefix: mode == .customWine ? effectivePrefixPath : "",
+            winePrefix: mode == .customWine ? targetPrefix : "",
             graphicsBackend: backend,
             locale: localeCode,
             linkedSourceFolder: folderPath
@@ -1397,6 +1435,25 @@ struct EditLibraryItemSheet: View {
             }
 
             Divider()
+            if let err = hardValidationError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
+                    Text(err).font(.caption2).foregroundStyle(.red)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(0.08))
+            } else if let warn = softPathWarning {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(warn).font(.caption2).foregroundStyle(.orange)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.08))
+            }
             HStack {
                 Button(l10n.t("删除条目", "Delete"), role: .destructive) {
                     store.delete(id: draft.id)
@@ -1409,15 +1466,57 @@ struct EditLibraryItemSheet: View {
                 }
                 Spacer()
                 Button(l10n.t("保存", "Save")) {
+                    draft.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    draft.exePath = draft.exePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    draft.workingDir = draft.workingDir.trimmingCharacters(in: .whitespacesAndNewlines)
                     store.update(draft)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(hardValidationError != nil)
             }
             .padding(14)
             .background(Color(nsColor: .controlBackgroundColor))
         }
         .frame(width: 680, height: 670)
+    }
+
+    private var hardValidationError: String? {
+        if draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return l10n.t("应用名称不能为空。", "Title cannot be empty.")
+        }
+        if draft.exePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return l10n.t("可执行文件路径不能为空。", "Executable path cannot be empty.")
+        }
+        if draft.runnerMode == .crossoverBottle && draft.selectedBottle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return l10n.t("请选择目标 CrossOver 容器。", "Please select a CrossOver bottle.")
+        }
+        if draft.runnerMode == .customWine && draft.winePrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return l10n.t("请选择目标 Wine 容器目录。", "Please select a target Wine prefix.")
+        }
+        return nil
+    }
+
+    private var softPathWarning: String? {
+        let exe = draft.exePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !exe.isEmpty && (exe.contains("/") || exe.contains("\\") || exe.contains(":")) {
+            if service.resolveHostPathStrict(forPath: exe, item: draft) == nil {
+                return l10n.t(
+                    "提示：当前无法在磁盘定位该可执行文件，请检查路径或目标容器是否存在。",
+                    "Warning: Executable path could not be resolved inside the target prefix/host."
+                )
+            }
+        }
+        let wd = draft.workingDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !wd.isEmpty && (wd.contains("/") || wd.contains("\\") || wd.contains(":")) {
+            if service.resolveHostPathStrict(forPath: wd, item: draft) == nil {
+                return l10n.t(
+                    "提示：工作目录当前在磁盘上不可见，请确认目录是否正确。",
+                    "Warning: Working directory could not be resolved on disk."
+                )
+            }
+        }
+        return nil
     }
 
     private func normalizeComparablePath(_ raw: String) -> String {

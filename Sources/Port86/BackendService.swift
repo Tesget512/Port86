@@ -1,4 +1,5 @@
 import AppKit
+import CFNetwork
 import Darwin
 import Foundation
 
@@ -161,6 +162,9 @@ final class BackendService: ObservableObject {
     @Published var lastError: String?
     @Published var isBusy: Bool = false
     @Published var prefixTaskStatus: String = ""
+    @Published var prefixTaskProgress: Double = 0.0
+    @Published var prefixTaskLog: String = ""
+    @Published var canCancelPrefixTask: Bool = false
     @Published var isInstallingApp: Bool = false
     @Published var appSessions: [UUID: AppRunSession] = [:]
     @Published var sessionOrder: [UUID] = []
@@ -184,6 +188,8 @@ final class BackendService: ObservableObject {
     private var sessionProcesses: [UUID: Process] = [:]
     private var installerProcess: Process?
     private var installerCancelledByUser: Bool = false
+    private var activePrefixTaskProcess: Process?
+    private var prefixTaskCancelledByUser: Bool = false
 
     var isGameRunning: Bool {
         appSessions.values.contains(where: { $0.isRunning })
@@ -409,6 +415,75 @@ final class BackendService: ObservableObject {
         }
     }
 
+    private func isLocalPortReachable(host: String, port: UInt16, timeoutMs: Int32 = 150) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        guard host.withCString({ inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 else {
+            return false
+        }
+
+        let res = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if res == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let pollRes = Darwin.poll(&pfd, 1, timeoutMs)
+        guard pollRes > 0 else { return false }
+        var soError: Int32 = 0
+        var len = socklen_t(MemoryLayout<Int32>.size)
+        guard Darwin.getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &len) == 0 else {
+            return false
+        }
+        return soError == 0
+    }
+
+    func resolvePreferredProxy() -> (url: String, host: String, port: Int)? {
+        let env = ProcessInfo.processInfo.environment
+        for key in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "ALL_PROXY", "all_proxy"] {
+            if let raw = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+               let parsed = URL(string: raw.contains("://") ? raw : "http://\(raw)"),
+               let host = parsed.host, !host.isEmpty {
+                let port = parsed.port ?? 7890
+                return (raw, host, port)
+            }
+        }
+        if let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] {
+            for (enableKey, hostKey, portKey) in [
+                ("HTTPSEnable", "HTTPSProxy", "HTTPSPort"),
+                ("HTTPEnable", "HTTPProxy", "HTTPPort"),
+            ] {
+                if let enabled = settings[enableKey] as? Int, enabled == 1,
+                   let host = settings[hostKey] as? String, !host.isEmpty,
+                   let port = settings[portKey] as? Int, port > 0 {
+                    if host == "127.0.0.1" || host == "localhost" {
+                        if isLocalPortReachable(host: "127.0.0.1", port: UInt16(port)) {
+                            return ("http://\(host):\(port)", host, port)
+                        }
+                    } else {
+                        return ("http://\(host):\(port)", host, port)
+                    }
+                }
+            }
+        }
+        if isLocalPortReachable(host: "127.0.0.1", port: 7890) {
+            return ("http://127.0.0.1:7890", "127.0.0.1", 7890)
+        }
+        return nil
+    }
+
     private func buildCLIEnvironment() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -417,6 +492,12 @@ final class BackendService: ObservableObject {
         }
         if !resolvedRuntimePath.isEmpty {
             env["GPTK_X86_RUNTIME_DIR"] = resolvedRuntimePath
+        }
+        if env["https_proxy"] == nil && env["HTTPS_PROXY"] == nil, let proxy = resolvePreferredProxy() {
+            env["http_proxy"] = proxy.url
+            env["https_proxy"] = proxy.url
+            env["HTTP_PROXY"] = proxy.url
+            env["HTTPS_PROXY"] = proxy.url
         }
         return env
     }
@@ -472,10 +553,60 @@ final class BackendService: ObservableObject {
         }
     }
 
+    func cancelActivePrefixTask() {
+        prefixTaskCancelledByUser = true
+        prefixTaskLog += "\n[Port86] 已由用户取消后台任务。\n"
+        appendConsole("[Port86] Active prefix task cancelled by user.")
+        if let proc = activePrefixTaskProcess, proc.isRunning {
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let killer = Process()
+                    killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                    killer.arguments = ["-TERM", "-P", "\(pid)"]
+                    try? killer.run()
+                    killer.waitUntilExit()
+                }
+            }
+            proc.terminate()
+        }
+    }
+
+    private func handleStreamingProgressLine(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed.hasPrefix("PORT86_PROGRESS:") {
+            let payload = String(trimmed.dropFirst("PORT86_PROGRESS:".count))
+            let parts = payload.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2 {
+                let nums = parts[0].split(separator: "/")
+                if nums.count == 2, let cur = Double(nums[0]), let tot = Double(nums[1]), tot > 0 {
+                    prefixTaskProgress = min(1.0, max(0.0, cur / tot))
+                }
+                let msg = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !msg.isEmpty {
+                    prefixTaskStatus = msg
+                    prefixTaskLog += "• \(msg)\n"
+                }
+            }
+        } else {
+            prefixTaskStatus = trimmed
+            prefixTaskLog += trimmed + "\n"
+        }
+        if prefixTaskLog.count > 32_768 {
+            prefixTaskLog = String(prefixTaskLog.suffix(24_000))
+        }
+    }
+
     func runCLIStreaming(arguments: [String], extraEnv: [String: String] = [:]) async -> CLIResult {
         guard !cliScriptPath.isEmpty else {
             return CLIResult(exitCode: 127, stdout: "", stderr: "gptk-x86 helper script not found.")
         }
+
+        prefixTaskCancelledByUser = false
+        prefixTaskProgress = 0.0
+        prefixTaskLog = ""
+        canCancelPrefixTask = true
 
         let script = cliScriptPath
         var env = buildCLIEnvironment()
@@ -493,25 +624,23 @@ final class BackendService: ObservableObject {
                 proc.standardOutput = outPipe
                 proc.standardError = errPipe
 
-                var outBuf = Data()
-                var errBuf = Data()
-                let lock = NSLock()
+                let capture = StreamCaptureState()
 
                 outPipe.fileHandleForReading.readabilityHandler = { handle in
                     let d = handle.availableData
                     if d.isEmpty { handle.readabilityHandler = nil; return }
-                    lock.lock(); outBuf.append(d); lock.unlock()
+                    capture.appendOut(d)
                 }
                 errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
                     let d = handle.availableData
                     if d.isEmpty { handle.readabilityHandler = nil; return }
-                    lock.lock(); errBuf.append(d); lock.unlock()
+                    capture.appendErr(d)
                     if let t = String(data: d, encoding: .utf8) {
                         DispatchQueue.main.async {
-                            self?.appendConsole(t)
-                            let lastLine = t.components(separatedBy: .newlines).last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? ""
-                            if !lastLine.isEmpty {
-                                self?.prefixTaskStatus = lastLine
+                            guard let self else { return }
+                            self.appendConsole(t)
+                            for line in t.components(separatedBy: .newlines) {
+                                self.handleStreamingProgressLine(line)
                             }
                         }
                     }
@@ -522,18 +651,33 @@ final class BackendService: ObservableObject {
                 } catch {
                     outPipe.fileHandleForReading.readabilityHandler = nil
                     errPipe.fileHandleForReading.readabilityHandler = nil
+                    DispatchQueue.main.async {
+                        self.activePrefixTaskProcess = nil
+                        self.canCancelPrefixTask = false
+                    }
                     continuation.resume(returning: CLIResult(exitCode: 1, stdout: "", stderr: error.localizedDescription))
                     return
+                }
+
+                DispatchQueue.main.async {
+                    self.activePrefixTaskProcess = proc
                 }
 
                 proc.waitUntilExit()
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
+                let remOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let remErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+                let done = capture.finish(remOut: remOut, remErr: remErr)
 
+                DispatchQueue.main.async {
+                    self.activePrefixTaskProcess = nil
+                    self.canCancelPrefixTask = false
+                }
                 continuation.resume(returning: CLIResult(
                     exitCode: proc.terminationStatus,
-                    stdout: String(data: outBuf, encoding: .utf8) ?? "",
-                    stderr: String(data: errBuf, encoding: .utf8) ?? ""
+                    stdout: done.outStr,
+                    stderr: done.errStr
                 ))
             }
         }
@@ -744,6 +888,11 @@ final class BackendService: ObservableObject {
 
         let res = await runCLIStreaming(arguments: args)
         prefixTaskStatus = ""
+        if prefixTaskCancelledByUser {
+            lastError = nil
+            isBusy = false
+            return nil
+        }
         if res.exitCode != 0 {
             lastError = res.stderr.isEmpty ? res.stdout : res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             isBusy = false
@@ -1142,6 +1291,11 @@ final class BackendService: ObservableObject {
                 appendConsole("$ gptk-x86 " + args.joined(separator: " "))
                 let res = await runCLIStreaming(arguments: args)
                 if !res.stdout.isEmpty { appendConsole(res.stdout) }
+                if prefixTaskCancelledByUser {
+                    lastError = nil
+                    await refreshPrefixes()
+                    return false
+                }
                 if res.exitCode != 0 {
                     if let data = res.stdout.data(using: .utf8),
                        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1181,6 +1335,11 @@ final class BackendService: ObservableObject {
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
         let res = await runCLIStreaming(arguments: args)
         if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if prefixTaskCancelledByUser {
+            lastError = nil
+            await refreshPrefixes()
+            return false
+        }
         if res.exitCode != 0 {
             if let data = res.stdout.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1527,14 +1686,23 @@ final class BackendService: ObservableObject {
         isFetchingReleases = true
         lastError = nil
         let url = "https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases?per_page=10"
-        var res = await runExecutableDirect(
-            path: "/usr/bin/curl",
-            arguments: ["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", url]
-        )
-        if res.exitCode != 0 {
+        let preferredProxy = resolvePreferredProxy()
+        var res: CLIResult
+        if let preferredProxy {
             res = await runExecutableDirect(
                 path: "/usr/bin/curl",
-                arguments: ["-fsSL", "--max-time", "20", "-x", "http://127.0.0.1:7890", "-H", "Accept: application/vnd.github+json", url]
+                arguments: ["-fsSL", "--max-time", "20", "-x", preferredProxy.url, "-H", "Accept: application/vnd.github+json", url]
+            )
+            if res.exitCode != 0 {
+                res = await runExecutableDirect(
+                    path: "/usr/bin/curl",
+                    arguments: ["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", url]
+                )
+            }
+        } else {
+            res = await runExecutableDirect(
+                path: "/usr/bin/curl",
+                arguments: ["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", url]
             )
         }
         isFetchingReleases = false
@@ -1561,20 +1729,20 @@ final class BackendService: ObservableObject {
         url: URL,
         to destURL: URL,
         expectedHint: Int64,
-        useProxy: Bool,
+        proxy: (host: String, port: Int)?,
         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 1200
-        if useProxy {
+        if let proxy {
             cfg.connectionProxyDictionary = [
                 "HTTPEnable": 1,
-                "HTTPProxy": "127.0.0.1",
-                "HTTPPort": 7890,
+                "HTTPProxy": proxy.host,
+                "HTTPPort": proxy.port,
                 "HTTPSEnable": 1,
-                "HTTPSProxy": "127.0.0.1",
-                "HTTPSPort": 7890,
+                "HTTPSProxy": proxy.host,
+                "HTTPSPort": proxy.port,
             ]
         }
 
@@ -1617,21 +1785,35 @@ final class BackendService: ObservableObject {
         downloadedBytes = 0
         expectedBytes = Int64(asset.size)
         downloadStatusText = "0% · 0 B / \(formatByteCount(asset.size))"
-        appendConsole("[engine] downloading \(asset.browserDownloadUrl)")
+        let preferredProxy = resolvePreferredProxy()
+        appendConsole("[engine] downloading \(asset.browserDownloadUrl) (proxy: \(preferredProxy?.url ?? "direct"))")
 
         let fm = FileManager.default
         let tmpArchive = fm.temporaryDirectory.appendingPathComponent("port86-\(UUID().uuidString)-\(asset.name)")
         defer { try? fm.removeItem(at: tmpArchive) }
 
         do {
-            try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), useProxy: false)
+            try await downloadFileWithProgress(
+                url: url,
+                to: tmpArchive,
+                expectedHint: Int64(asset.size),
+                proxy: preferredProxy.map { ($0.host, $0.port) }
+            )
         } catch {
-            downloadStatusText = "Direct failed, retrying via Clash proxy (127.0.0.1:7890)..."
-            downloadedBytes = 0
-            downloadProgress = 0.0
-            do {
-                try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), useProxy: true)
-            } catch {
+            if preferredProxy != nil {
+                downloadStatusText = "Proxy failed, retrying direct..."
+                downloadedBytes = 0
+                downloadProgress = 0.0
+                do {
+                    try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), proxy: nil)
+                } catch {
+                    lastError = "Download failed: \(error.localizedDescription)"
+                    isDownloadingEngine = false
+                    downloadPhase = ""
+                    downloadStatusText = ""
+                    return false
+                }
+            } else {
                 lastError = "Download failed: \(error.localizedDescription)"
                 isDownloadingEngine = false
                 downloadPhase = ""
@@ -1667,6 +1849,43 @@ final class BackendService: ObservableObject {
         _ = await runExecutableDirect(path: "/usr/bin/xattr", arguments: ["-dr", "com.apple.quarantine", url.path])
     }
 
+    private func containsValidWineBinary(in root: URL) -> Bool {
+        let fm = FileManager.default
+        let names = ["wine", "wine64", "wineloader"]
+        let directBins = [
+            root.appendingPathComponent("bin"),
+            root.appendingPathComponent("Contents/Resources/wine/bin"),
+            root.appendingPathComponent("Contents/SharedSupport/wine/bin"),
+        ]
+        for binDir in directBins {
+            for name in names {
+                let p = binDir.appendingPathComponent(name).path
+                if fm.isExecutableFile(atPath: p) {
+                    return true
+                }
+            }
+        }
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return false
+        }
+        for case let fileURL as URL in enumerator {
+            let relComponents = fileURL.pathComponents.dropFirst(root.pathComponents.count)
+            if relComponents.count > 6 {
+                enumerator.skipDescendants()
+                continue
+            }
+            let last = fileURL.lastPathComponent
+            if names.contains(last) && fileURL.deletingLastPathComponent().lastPathComponent == "bin" && fm.isExecutableFile(atPath: fileURL.path) {
+                return true
+            }
+        }
+        return false
+    }
+
     func importLocalWineEngine(url: URL) async -> Bool {
         let fm = FileManager.default
         isDownloadingEngine = true
@@ -1676,6 +1895,12 @@ final class BackendService: ObservableObject {
 
         let low = url.lastPathComponent.lowercased()
         if url.pathExtension.lowercased() == "app" {
+            guard containsValidWineBinary(in: url) else {
+                lastError = "所选 .app 中未包含有效的 Wine 可执行文件 (bin/wine, wine64 或 wineloader)。"
+                isDownloadingEngine = false
+                downloadPhase = ""
+                return false
+            }
             let dest = defaultEnginesRoot.appendingPathComponent(url.lastPathComponent, isDirectory: true)
             try? fm.removeItem(at: dest)
             do {
@@ -1690,11 +1915,21 @@ final class BackendService: ObservableObject {
         } else if low.hasSuffix(".tar.xz") || low.hasSuffix(".tar.gz") || low.hasSuffix(".tgz") || low.hasSuffix(".txz") {
             let stem = url.deletingPathExtension().deletingPathExtension().lastPathComponent
             let dest = defaultEnginesRoot.appendingPathComponent(stem.isEmpty ? "ImportedWine" : stem, isDirectory: true)
+            let existedBefore = fm.fileExists(atPath: dest.path)
             try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
             downloadStatusText = "Extracting \(url.lastPathComponent)..."
             let res = await runExecutableDirect(path: "/usr/bin/tar", arguments: ["-xf", url.path, "-C", dest.path])
             if res.exitCode != 0 {
+                if !existedBefore { try? fm.removeItem(at: dest) }
                 lastError = "Extraction failed: \(res.stderr)"
+                isDownloadingEngine = false
+                downloadPhase = ""
+                downloadStatusText = ""
+                return false
+            }
+            guard containsValidWineBinary(in: dest) else {
+                if !existedBefore { try? fm.removeItem(at: dest) }
+                lastError = "压缩包中未检测到有效的 Wine 可执行文件 (bin/wine, wine64 或 wineloader)。"
                 isDownloadingEngine = false
                 downloadPhase = ""
                 downloadStatusText = ""
@@ -1750,14 +1985,23 @@ final class BackendService: ObservableObject {
         isFetchingLayerReleases = true
         lastError = nil
         let url = "https://api.github.com/repos/\(repo)/releases?per_page=10"
-        var res = await runExecutableDirect(
-            path: "/usr/bin/curl",
-            arguments: ["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", url]
-        )
-        if res.exitCode != 0 {
+        let preferredProxy = resolvePreferredProxy()
+        var res: CLIResult
+        if let preferredProxy {
             res = await runExecutableDirect(
                 path: "/usr/bin/curl",
-                arguments: ["-fsSL", "--max-time", "20", "-x", "http://127.0.0.1:7890", "-H", "Accept: application/vnd.github+json", url]
+                arguments: ["-fsSL", "--max-time", "20", "-x", preferredProxy.url, "-H", "Accept: application/vnd.github+json", url]
+            )
+            if res.exitCode != 0 {
+                res = await runExecutableDirect(
+                    path: "/usr/bin/curl",
+                    arguments: ["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", url]
+                )
+            }
+        } else {
+            res = await runExecutableDirect(
+                path: "/usr/bin/curl",
+                arguments: ["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", url]
             )
         }
         isFetchingLayerReleases = false
@@ -1815,14 +2059,30 @@ final class BackendService: ObservableObject {
             }
         }
 
+        let preferredProxy = resolvePreferredProxy()
         do {
-            try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), useProxy: false, onProgress: progressHandler)
+            try await downloadFileWithProgress(
+                url: url,
+                to: tmpArchive,
+                expectedHint: Int64(asset.size),
+                proxy: preferredProxy.map { ($0.host, $0.port) },
+                onProgress: progressHandler
+            )
         } catch {
-            layerDownloadStatusText = "Direct failed, retrying via Clash proxy (127.0.0.1:7890)..."
-            layerDownloadProgress = 0.0
-            do {
-                try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), useProxy: true, onProgress: progressHandler)
-            } catch {
+            if preferredProxy != nil {
+                layerDownloadStatusText = "Proxy failed, retrying direct..."
+                layerDownloadProgress = 0.0
+                do {
+                    try await downloadFileWithProgress(url: url, to: tmpArchive, expectedHint: Int64(asset.size), proxy: nil, onProgress: progressHandler)
+                } catch {
+                    lastError = "Layer download failed: \(error.localizedDescription)"
+                    isInstallingLayer = false
+                    activeLayerKind = ""
+                    layerDownloadPhase = ""
+                    layerDownloadStatusText = ""
+                    return false
+                }
+            } else {
                 lastError = "Layer download failed: \(error.localizedDescription)"
                 isInstallingLayer = false
                 activeLayerKind = ""
@@ -2028,15 +2288,24 @@ final class BackendService: ObservableObject {
         var out: [String] = []
         var cur = ""
         var inQuote: Character? = nil
-        var escape = false
-        for ch in raw {
-            if escape {
-                cur.append(ch)
-                escape = false
-                continue
-            }
+        var idx = raw.startIndex
+        while idx < raw.endIndex {
+            let ch = raw[idx]
+            let nextIdx = raw.index(after: idx)
+            let nextChar: Character? = nextIdx < raw.endIndex ? raw[nextIdx] : nil
             if ch == "\\" {
-                escape = true
+                if let q = inQuote, nextChar == q {
+                    cur.append(q)
+                    idx = raw.index(after: nextIdx)
+                    continue
+                }
+                if inQuote == nil, (nextChar == "\"" || nextChar == "'") {
+                    cur.append(nextChar!)
+                    idx = raw.index(after: nextIdx)
+                    continue
+                }
+                cur.append(ch)
+                idx = nextIdx
                 continue
             }
             if let q = inQuote {
@@ -2055,6 +2324,7 @@ final class BackendService: ObservableObject {
             } else {
                 cur.append(ch)
             }
+            idx = nextIdx
         }
         if !cur.isEmpty { out.append(cur) }
         return out
@@ -2080,7 +2350,22 @@ final class BackendService: ObservableObject {
                 lastError = "Target Wine prefix is required."
                 return nil
             }
+            guard FileManager.default.fileExists(atPath: item.winePrefix) else {
+                lastError = "目标 Wine 容器目录不存在：\(item.winePrefix)"
+                return nil
+            }
+            if !item.wineRoot.isEmpty && item.wineRoot != "auto" && !FileManager.default.fileExists(atPath: item.wineRoot) {
+                lastError = "指定的 Wine 引擎目录不存在：\(item.wineRoot)"
+                return nil
+            }
             args += ["--wine", item.wineRoot.isEmpty ? "auto" : item.wineRoot, "--prefix", item.winePrefix]
+        }
+
+        if (item.graphicsBackend == .dxvk || item.graphicsBackend == .dxmt),
+           let layer = graphicsLayers.first(where: { $0.kind == item.graphicsBackend.rawValue }),
+           !layer.installed {
+            lastError = "尚未安装 \(item.graphicsBackend.rawValue.uppercased()) 转译层，请先在「引擎与容器」页安装后再启动。"
+            return nil
         }
 
         args += ["--backend", item.graphicsBackend.rawValue]
@@ -2371,14 +2656,20 @@ final class BackendService: ObservableObject {
             try fm.createDirectory(at: resURL, withIntermediateDirectories: true)
 
             let shortID = String(item.id.uuidString.prefix(8)).lowercased()
+            let cleanTitle = item.title
+                .replacingOccurrences(of: "\0", with: "")
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let bundleTitle = cleanTitle.isEmpty ? "Port86App" : cleanTitle
             let plist: [String: Any] = [
                 "CFBundleDevelopmentRegion": "en",
                 "CFBundleExecutable": "launcher",
                 "CFBundleIconFile": "AppIcon",
                 "CFBundleIdentifier": "com.tesget512.port86.shortcut.\(shortID)",
                 "CFBundleInfoDictionaryVersion": "6.0",
-                "CFBundleName": item.title,
-                "CFBundleDisplayName": item.title,
+                "CFBundleName": bundleTitle,
+                "CFBundleDisplayName": bundleTitle,
                 "CFBundlePackageType": "APPL",
                 "CFBundleShortVersionString": "1.0",
                 "CFBundleVersion": "1",
@@ -2564,6 +2855,50 @@ final class BackendService: ObservableObject {
         }
         if let driveC = containerDriveCURL(for: item), fm.fileExists(atPath: driveC.path) {
             return driveC
+        }
+        return nil
+    }
+
+    func resolveHostPathStrict(forPath rawPath: String, item: LibraryItem) -> String? {
+        let fm = FileManager.default
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if fm.fileExists(atPath: trimmed) {
+            return trimmed
+        }
+        if trimmed.count >= 2 && trimmed[trimmed.index(after: trimmed.startIndex)] == ":" && trimmed.uppercased().hasPrefix("C") {
+            let rootPath: String
+            switch item.runnerMode {
+            case .customWine:
+                rootPath = item.winePrefix
+            case .crossoverBottle:
+                rootPath = bottlesResponse?.bottles.first(where: { $0.bottle == item.selectedBottle })?.bottlePath ?? ""
+            }
+            guard !rootPath.isEmpty else { return nil }
+            let rel = String(trimmed.dropFirst(2))
+                .replacingOccurrences(of: "\\", with: "/")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let host = URL(fileURLWithPath: rootPath).appendingPathComponent("drive_c").appendingPathComponent(rel).path
+            return fm.fileExists(atPath: host) ? host : nil
+        }
+        return nil
+    }
+
+    func itemHealthIssue(_ item: LibraryItem) -> LibraryItemIssue? {
+        let fm = FileManager.default
+        switch item.runnerMode {
+        case .customWine:
+            if item.winePrefix.isEmpty || !fm.fileExists(atPath: item.winePrefix) {
+                return .missingPrefix
+            }
+        case .crossoverBottle:
+            if let bottles = bottlesResponse?.bottles,
+               !bottles.contains(where: { $0.bottle == item.selectedBottle }) {
+                return .missingBottle
+            }
+        }
+        if resolveHostPathStrict(forPath: item.exePath, item: item) == nil {
+            return .missingExecutable
         }
         return nil
     }
