@@ -1,0 +1,516 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum EngineSection: Int, CaseIterable, Identifiable {
+    case prefixes = 0
+    case engines = 1
+    case crossover = 2
+    var id: Int { rawValue }
+}
+
+struct EnginesAndPrefixesView: View {
+    @ObservedObject var service: BackendService
+    @EnvironmentObject var l10n: L10n
+
+    @State private var section: EngineSection = .prefixes
+    @State private var showCreatePrefix = false
+    @State private var showConsole = false
+    @State private var selectedDPI: Int = 96
+    @State private var selectedVerbs: Set<String> = ["vcrun2022", "d3dcompiler_47"]
+    @State private var confirmDeletePrefix = false
+
+    private let availableVerbs: [(id: String, descZh: String, descEn: String)] = [
+        ("vcrun2022", "VC++ 2015–2022 运行库 (vcrun2022)", "VC++ 2015–2022 Runtime (vcrun2022)"),
+        ("vcrun2019", "VC++ 2019 运行库 (vcrun2019)", "VC++ 2019 Runtime (vcrun2019)"),
+        ("riched20", "RichEdit 2.0 控件（QQ/微信/办公必需）", "RichEdit 2.0 (Office / IM apps)"),
+        ("gdiplus", "GDI+ 图形库（日常软件图标与界面）", "GDI+ Graphics Library"),
+        ("corefonts", "Windows 基础英文字体 (corefonts)", "Core Windows Latin Fonts"),
+        ("d3dcompiler_47", "HLSL 着色器编译器 47 (d3dcompiler_47)", "D3DCompiler 47"),
+        ("d3dcompiler_43", "HLSL 着色器编译器 43 (DX9/DX11 旧作)", "D3DCompiler 43"),
+        ("dotnet48", ".NET Framework 4.8", ".NET Framework 4.8"),
+    ]
+
+    private var selectedPrefix: PrefixSummary? {
+        service.prefixes.first(where: { $0.path == service.selectedPrefixPath })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topSwitcher
+            Divider()
+            switch section {
+            case .prefixes:
+                prefixesBody
+            case .engines:
+                enginesBody
+            case .crossover:
+                BottlesView(service: service)
+            }
+        }
+        .sheet(isPresented: $showCreatePrefix) {
+            CreatePrefixSheet(service: service)
+        }
+        .confirmationDialog(
+            l10n.t("删除独立 Wine 容器？", "Delete Wine Prefix?"),
+            isPresented: $confirmDeletePrefix,
+            titleVisibility: .visible
+        ) {
+            Button(l10n.t("永久删除容器文件夹", "Delete Prefix Folder"), role: .destructive) {
+                if let p = selectedPrefix {
+                    Task { _ = await service.deletePrefixDirectory(path: p.path) }
+                }
+            }
+            Button(l10n.t("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(selectedPrefix?.path ?? "")
+        }
+        .onChange(of: service.selectedPrefixPath) { _, _ in
+            if let p = selectedPrefix {
+                selectedDPI = p.dpi
+            }
+        }
+    }
+
+    private var topSwitcher: some View {
+        HStack(spacing: 10) {
+            Picker("", selection: $section) {
+                Text(l10n.t("独立 Wine 容器", "Wine Prefixes")).tag(EngineSection.prefixes)
+                Text(l10n.t("Wine 引擎管理 (Gcenx)", "Wine Engines (Gcenx)")).tag(EngineSection.engines)
+                Text(l10n.t("CrossOver 隔离补丁", "CrossOver Bottles")).tag(EngineSection.crossover)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 480)
+
+            Spacer()
+
+            if section == .prefixes {
+                Button {
+                    showCreatePrefix = true
+                } label: {
+                    Label(l10n.t("新建容器", "New Prefix"), systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            } else if section == .engines {
+                Button {
+                    importLocalEnginePrompt()
+                } label: {
+                    Label(l10n.t("导入本地 .tar.xz / .app", "Import Local Archive/.app"), systemImage: "square.and.arrow.down")
+                }
+                .controlSize(.small)
+                Button {
+                    Task { await service.fetchGcenxReleases() }
+                } label: {
+                    Label(l10n.t("拉取 Gcenx Releases", "Fetch Gcenx Releases"), systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(service.isFetchingReleases)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var prefixesBody: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(l10n.t("独立容器列表", "Standalone Prefixes"))
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    Divider()
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            if service.prefixes.isEmpty {
+                                Text(l10n.t("尚未创建独立 Wine 容器。点击右上角「新建容器」。", "No standalone prefixes yet. Click 'New Prefix'."))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(12)
+                            } else {
+                                ForEach(service.prefixes) { pref in
+                                    let isSel = pref.path == service.selectedPrefixPath
+                                    Button {
+                                        service.selectedPrefixPath = pref.path
+                                        selectedDPI = pref.dpi
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: pref.initialized ? "checkmark.circle.fill" : "shippingbox")
+                                                .foregroundStyle(pref.initialized ? .green : .secondary)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(pref.name)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                Text("\(pref.cjkFontsPresent ? "CJK ✓" : "CJK ✗") · DPI \(pref.dpi)")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(8)
+                                        .background(RoundedRectangle(cornerRadius: 7).fill(isSel ? Color.accentColor.opacity(0.18) : Color.clear))
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(8)
+                    }
+                }
+                .frame(width: 230)
+
+                Divider()
+
+                if let pref = selectedPrefix {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            GroupBox(pref.name) {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    CompactInfoRow(label: l10n.t("容器路径", "Path"), value: pref.path, monospaced: true)
+                                    CompactInfoRow(
+                                        label: l10n.t("关联 Wine 引擎", "Wine Engine"),
+                                        value: pref.wineRoot ?? l10n.t("<自动探测>", "<auto>"),
+                                        monospaced: true
+                                    )
+                                    CompactInfoRow(
+                                        label: l10n.t("macOS 中文字库", "CJK Fonts"),
+                                        value: pref.cjkFontsPresent
+                                            ? l10n.t("已注入 (\(pref.cjkFontsFiles.joined(separator: ", ")))", "Configured (\(pref.cjkFontsFiles.joined(separator: ", ")))")
+                                            : l10n.t("未注入（中文可能显示方块）", "Not configured"),
+                                        valueColor: pref.cjkFontsPresent ? .green : .orange
+                                    )
+                                    CompactInfoRow(label: l10n.t("当前 DPI", "DPI"), value: "\(pref.dpi)")
+
+                                    HStack(spacing: 8) {
+                                        Button("winecfg") {
+                                            Task { await service.launchPrefixTool(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, tool: "winecfg") }
+                                        }
+                                        Button("regedit") {
+                                            Task { await service.launchPrefixTool(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, tool: "regedit") }
+                                        }
+                                        Button("cmd") {
+                                            Task { await service.launchPrefixTool(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, tool: "cmd") }
+                                        }
+                                        Button(l10n.t("打开 drive_c", "Open drive_c")) {
+                                            service.revealInFinder(path: pref.path + "/drive_c")
+                                        }
+                                        Button(l10n.t("Kill Wineserver", "Kill Wineserver")) {
+                                            Task { await service.launchPrefixTool(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, tool: "kill") }
+                                        }
+                                        Spacer()
+                                        Button(l10n.t("删除容器", "Delete"), role: .destructive) {
+                                            confirmDeletePrefix = true
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                    .padding(.top, 4)
+                                }
+                                .padding(6)
+                            }
+
+                            GroupBox(l10n.t("离线中文字库与 DPI 缩放（零外网依赖）", "Offline macOS CJK Fonts & DPI Scaling")) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            showConsole = true
+                                            Task { _ = await service.applyCJKFonts(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, dpi: selectedDPI) }
+                                        } label: {
+                                            Label(l10n.t("一键注入 macOS 中文字库 (PingFang / Hiragino / Songti)", "Inject macOS CJK Fonts"), systemImage: "character.textbox")
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .disabled(service.isBusy)
+
+                                        Picker("DPI:", selection: $selectedDPI) {
+                                            Text("96 (100%)").tag(96)
+                                            Text("120 (125%)").tag(120)
+                                            Text("144 (150%)").tag(144)
+                                            Text("192 (200%)").tag(192)
+                                        }
+                                        .frame(width: 170)
+
+                                        Button(l10n.t("应用 DPI", "Apply DPI")) {
+                                            showConsole = true
+                                            Task { _ = await service.applyDPI(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, dpi: selectedDPI) }
+                                        }
+                                        .disabled(service.isBusy)
+                                    }
+                                    .controlSize(.small)
+
+                                    Text(l10n.t(
+                                        "自动将系统 PingFang / Hiragino Sans GB / STHeiti / Songti 软链至 Fonts/ 并写入 FontSubstitutes 与 SystemLink 多字符串映射，彻底消除 SimSun/微软雅黑方块乱码。",
+                                        "Symlinks system PingFang / Hiragino / STHeiti / Songti into Fonts/ and writes FontSubstitutes & SystemLink mappings offline."
+                                    ))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                }
+                                .padding(6)
+                            }
+
+                            GroupBox(l10n.t("自动化运行库管线 (Winetricks)", "Automated Runtime Pipeline (Winetricks)")) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            showConsole = true
+                                            Task { _ = await service.runWinetricks(prefixPath: pref.path, wineRoot: pref.wineRoot, preset: "app", verbs: []) }
+                                        } label: {
+                                            Label(l10n.t("一键配置：日常软件预设", "Apply Daily App Preset"), systemImage: "macwindow.badge.plus")
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .disabled(service.isBusy)
+
+                                        Button {
+                                            showConsole = true
+                                            Task { _ = await service.runWinetricks(prefixPath: pref.path, wineRoot: pref.wineRoot, preset: "game", verbs: []) }
+                                        } label: {
+                                            Label(l10n.t("一键配置：3D 游戏预设", "Apply 3D Game Preset"), systemImage: "gamecontroller.fill")
+                                        }
+                                        .disabled(service.isBusy)
+
+                                        if service.isBusy { ProgressView().controlSize(.small) }
+                                        Spacer()
+                                    }
+                                    .controlSize(.small)
+
+                                    Divider()
+
+                                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 6) {
+                                        ForEach(availableVerbs, id: \.id) { item in
+                                            let installed = pref.winetricksApplied.contains(item.id)
+                                            Toggle(isOn: Binding(
+                                                get: { selectedVerbs.contains(item.id) },
+                                                set: { if $0 { selectedVerbs.insert(item.id) } else { selectedVerbs.remove(item.id) } }
+                                            )) {
+                                                HStack(spacing: 5) {
+                                                    Text(l10n.t(item.descZh, item.descEn)).font(.caption)
+                                                    if installed {
+                                                        BadgeChip(text: l10n.t("已安装", "Installed"), tint: .green)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HStack {
+                                        Button(l10n.t("安装勾选组件", "Install Checked Verbs")) {
+                                            showConsole = true
+                                            let list = Array(selectedVerbs).sorted()
+                                            Task { _ = await service.runWinetricks(prefixPath: pref.path, wineRoot: pref.wineRoot, preset: nil, verbs: list) }
+                                        }
+                                        .controlSize(.small)
+                                        .disabled(service.isBusy || selectedVerbs.isEmpty)
+
+                                        Spacer()
+
+                                        Button {
+                                            showConsole.toggle()
+                                        } label: {
+                                            Label(l10n.t("控制台日志", "Console"), systemImage: showConsole ? "chevron.down" : "chevron.up")
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .padding(6)
+                            }
+                        }
+                        .padding(14)
+                    }
+                } else {
+                    ContentUnavailableView(
+                        l10n.t("请选择或新建一个独立容器", "Select or Create a Prefix"),
+                        systemImage: "shippingbox",
+                        description: Text(l10n.t("可为日常软件与 3D 游戏分别创建隔离的 Wine 容器。", "Create isolated Wine prefixes for daily apps and 3D games."))
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+
+            if showConsole {
+                Divider()
+                ScrollView {
+                    Text(service.consoleLog.isEmpty ? l10n.t("就绪。", "Ready.") : service.consoleLog)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .textSelection(.enabled)
+                }
+                .frame(height: 130)
+                .background(Color(nsColor: .textBackgroundColor))
+            }
+        }
+    }
+
+    private var enginesBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                GroupBox(l10n.t("已检测到的独立 Wine 引擎 (\(service.detectedWineEngines.count))", "Detected Standalone Wine Engines (\(service.detectedWineEngines.count))")) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if service.detectedWineEngines.isEmpty {
+                            Text(l10n.t(
+                                "未检测到可用独立 Wine。点击右上角「拉取 Gcenx Releases」在线下载安装，或导入本地 .tar.xz / .app。",
+                                "No standalone Wine detected. Fetch Gcenx Releases or import a local .tar.xz / .app."
+                            ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(service.detectedWineEngines) { eng in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(eng.name).font(.subheadline.weight(.semibold))
+                                            BadgeChip(text: "v\(eng.version)", tint: .blue)
+                                            BadgeChip(text: eng.source, tint: .secondary)
+                                            BadgeChip(text: eng.hasUnixLibs ? "unixlib OK" : "no unixlib", tint: eng.hasUnixLibs ? .green : .orange)
+                                        }
+                                        Text(eng.wineRoot)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer()
+                                    Button(l10n.t("在 Finder 打开", "Reveal")) {
+                                        service.revealInFinder(path: eng.appPath ?? eng.wineRoot)
+                                    }
+                                    .controlSize(.small)
+                                }
+                                Divider()
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+
+                if service.isDownloadingEngine {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(service.downloadStatusText)
+                            .font(.caption)
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.12)))
+                }
+
+                GroupBox(l10n.t("Gcenx macOS_Wine_builds 发布列表", "Gcenx macOS_Wine_builds Releases")) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if service.gcenxReleases.isEmpty {
+                            Text(l10n.t("点击右上角「拉取 Gcenx Releases」从 GitHub 获取最新 Wine Staging / Devel 版本。", "Click 'Fetch Gcenx Releases' above to query available macOS Wine builds."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(service.gcenxReleases) { rel in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("\(rel.name) (\(rel.tagName))")
+                                        .font(.subheadline.weight(.semibold))
+                                    ForEach(rel.assets) { asset in
+                                        HStack {
+                                            Text("\(asset.name) · \(formatByteCount(asset.size))")
+                                                .font(.caption.monospaced())
+                                            Spacer()
+                                            Button(l10n.t("下载并安装", "Download & Install")) {
+                                                Task { _ = await service.downloadAndInstallGcenxAsset(asset, tagName: rel.tagName) }
+                                            }
+                                            .controlSize(.small)
+                                            .disabled(service.isDownloadingEngine)
+                                        }
+                                    }
+                                    Divider()
+                                }
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private func importLocalEnginePrompt() {
+        let p = NSOpenPanel()
+        p.canChooseFiles = true
+        p.canChooseDirectories = true
+        p.allowsMultipleSelection = false
+        if p.runModal() == .OK, let u = p.url {
+            Task { _ = await service.importLocalWineEngine(url: u) }
+        }
+    }
+}
+
+struct CreatePrefixSheet: View {
+    @ObservedObject var service: BackendService
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name: String = "DailyApps"
+    @State private var wineRoot: String = ""
+    @State private var cjkFonts: Bool = true
+    @State private var dpi: Int = 96
+    @State private var preset: String = "none"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l10n.t("新建独立 Wine 容器", "Create Standalone Wine Prefix"))
+                .font(.headline)
+
+            TextField(l10n.t("容器名称（如 DailyApps 或 Games）", "Prefix Name"), text: $name)
+                .textFieldStyle(.roundedBorder)
+
+            Picker(l10n.t("Wine 引擎：", "Wine Engine:"), selection: $wineRoot) {
+                ForEach(service.detectedWineEngines) { eng in
+                    Text("\(eng.name) (v\(eng.version))").tag(eng.wineRoot)
+                }
+            }
+
+            Toggle(l10n.t("自动注入 macOS 中文字库（推荐，零网络依赖）", "Inject macOS CJK Fonts (Offline, Recommended)"), isOn: $cjkFonts)
+
+            Picker("DPI:", selection: $dpi) {
+                Text("96 (100%)").tag(96)
+                Text("120 (125%)").tag(120)
+                Text("144 (150%)").tag(144)
+                Text("192 (200%)").tag(192)
+            }
+
+            Picker(l10n.t("运行库预设：", "Winetricks Preset:"), selection: $preset) {
+                Text(l10n.t("暂不安装额外运行库（仅初始化 + 字库）", "None (Init + Fonts only)")).tag("none")
+                Text(l10n.t("日常软件预设 (vcrun2022 + riched20 + gdiplus + corefonts)", "Daily App Preset")).tag("app")
+                Text(l10n.t("3D 游戏预设 (vcrun2022 + d3dcompiler_47)", "3D Game Preset")).tag("game")
+            }
+
+            HStack {
+                if service.isBusy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(l10n.t("取消", "Cancel")) { dismiss() }
+                Button(l10n.t("创建", "Create")) {
+                    Task {
+                        let created = await service.createPrefix(
+                            name: name,
+                            wineRoot: wineRoot,
+                            cjkFonts: cjkFonts,
+                            dpi: dpi,
+                            preset: preset,
+                            noWinetricks: preset == "none"
+                        )
+                        if created != nil { dismiss() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || service.isBusy || (wineRoot.isEmpty && service.detectedWineEngines.isEmpty))
+            }
+        }
+        .padding(18)
+        .frame(width: 480)
+        .onAppear {
+            if wineRoot.isEmpty {
+                wineRoot = service.detectedWineEngines.first?.wineRoot ?? ""
+            }
+        }
+    }
+}

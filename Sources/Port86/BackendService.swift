@@ -17,14 +17,26 @@ final class BackendService: ObservableObject {
     @Published var rawDoctorJSON: String = ""
     @Published var cacheResponse: CacheStatusResponse?
 
+    @Published var prefixesDir: String = ""
+    @Published var prefixes: [PrefixSummary] = []
+    @Published var selectedPrefixPath: String = ""
+
+    @Published var gcenxReleases: [GcenxRelease] = []
+    @Published var isFetchingReleases: Bool = false
+    @Published var isDownloadingEngine: Bool = false
+    @Published var downloadStatusText: String = ""
+
     @Published var consoleLog: String = ""
-    @Published var launcherLog: String = ""
+    @Published var liveLog: String = ""
     @Published var lastError: String?
     @Published var isBusy: Bool = false
+    @Published var isInstallingApp: Bool = false
     @Published var isGameRunning: Bool = false
+    @Published var runningItemID: UUID?
 
     @Published var cliScriptPath: String = ""
     @Published var resolvedRuntimePath: String = ""
+    @Published var pendingIncomingURLs: [URL] = []
 
     private var runningProcess: Process?
 
@@ -35,8 +47,23 @@ final class BackendService: ObservableObject {
         return doctorResponse?.wineEngines ?? []
     }
 
+    var port86SupportDir: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return appSupport.appendingPathComponent("Port86", isDirectory: true)
+    }
+
+    var defaultPrefixesRoot: URL {
+        port86SupportDir.appendingPathComponent("Prefixes", isDirectory: true)
+    }
+
+    var defaultEnginesRoot: URL {
+        port86SupportDir.appendingPathComponent("Engines", isDirectory: true)
+    }
+
     init() {
         discoverPaths()
+        self.prefixesDir = defaultPrefixesRoot.path
     }
 
     private func isValidRuntimeDir(_ path: String) -> Bool {
@@ -55,7 +82,6 @@ final class BackendService: ObservableObject {
         var cliCandidates: [String] = []
         var runtimeCandidates: [String] = []
 
-        // 1. Explicit environment overrides (preferred for decoupled / CI runs)
         if let envCLI = env["PORT86_CLI_PATH"] ?? env["GPTK_X86_CLI"], !envCLI.isEmpty {
             cliCandidates.append(envCLI)
         }
@@ -63,14 +89,12 @@ final class BackendService: ObservableObject {
             runtimeCandidates.append(envRT)
         }
 
-        // 2. Self-contained App Bundle resources (Contents/Resources/)
         if let resURL = Bundle.main.resourceURL {
             cliCandidates.append(resURL.appendingPathComponent("bin/gptk-x86").path)
             runtimeCandidates.append(resURL.appendingPathComponent("runtime").path)
             runtimeCandidates.append(resURL.appendingPathComponent("lib").path)
         }
 
-        // 3. User Application Support & standard CLI install paths (decoupled from repo tree)
         if let appSupport {
             for folder in ["Port86", "GPTK-x86"] {
                 let base = appSupport.appendingPathComponent(folder)
@@ -85,12 +109,15 @@ final class BackendService: ObservableObject {
             home.appendingPathComponent(".local/bin/gptk-x86").path,
         ])
 
-        // 4. Local development workspace fallback (outside bundled .app only)
         var rootsToWalk = [URL(fileURLWithPath: fm.currentDirectoryPath)]
         let bundleParent = Bundle.main.bundleURL.deletingLastPathComponent()
         if bundleParent.path != fm.currentDirectoryPath {
             rootsToWalk.append(bundleParent)
         }
+        // Also support sibling GPTK_For_x86 when developing inside standalone Port86 repo.
+        rootsToWalk.append(bundleParent.appendingPathComponent("../GPTK_For_x86").standardizedFileURL)
+        rootsToWalk.append(URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("../GPTK_For_x86").standardizedFileURL)
+
         for startRoot in rootsToWalk {
             var cursor = startRoot
             for _ in 0..<8 {
@@ -106,15 +133,15 @@ final class BackendService: ObservableObject {
         resolvedRuntimePath = runtimeCandidates.first(where: { isValidRuntimeDir($0) }) ?? ""
     }
 
-    private func appendConsole(_ line: String) {
+    func appendConsole(_ line: String) {
         if !line.isEmpty {
             consoleLog += line + (line.hasSuffix("\n") ? "" : "\n")
         }
     }
 
-    private func appendLauncher(_ text: String) {
+    func appendLiveLog(_ text: String) {
         if !text.isEmpty {
-            launcherLog += text
+            liveLog += text
         }
     }
 
@@ -130,7 +157,7 @@ final class BackendService: ObservableObject {
         return env
     }
 
-    private func runCLI(arguments: [String], extraEnv: [String: String] = [:]) async -> CLIResult {
+    func runCLI(arguments: [String], extraEnv: [String: String] = [:]) async -> CLIResult {
         guard !cliScriptPath.isEmpty else {
             return CLIResult(exitCode: 127, stdout: "", stderr: "gptk-x86 helper script not found.")
         }
@@ -181,10 +208,72 @@ final class BackendService: ObservableObject {
         }
     }
 
-    func refreshAll() async {
+    private func runExecutableDirect(path: String, arguments: [String], extraEnv: [String: String] = [:]) async -> CLIResult {
+        var env = buildCLIEnvironment()
+        for (k, v) in extraEnv { env[k] = v }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: path)
+                proc.arguments = arguments
+                proc.environment = env
+
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+
+                do {
+                    try proc.run()
+                } catch {
+                    continuation.resume(returning: CLIResult(exitCode: 1, stdout: "", stderr: error.localizedDescription))
+                    return
+                }
+
+                var outData = Data()
+                var errData = Data()
+                let group = DispatchGroup()
+                group.enter()
+                DispatchQueue.global().async {
+                    outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    group.leave()
+                }
+                group.enter()
+                DispatchQueue.global().async {
+                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    group.leave()
+                }
+                proc.waitUntilExit()
+                group.wait()
+
+                continuation.resume(returning: CLIResult(
+                    exitCode: proc.terminationStatus,
+                    stdout: String(data: outData, encoding: .utf8) ?? "",
+                    stderr: String(data: errData, encoding: .utf8) ?? ""
+                ))
+            }
+        }
+    }
+
+    func handleIncomingURLs(_ urls: [URL]) {
+        let valid = urls.filter { url in
+            let ext = url.pathExtension.lowercased()
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                return true
+            }
+            return ext == "exe" || ext == "msi"
+        }
+        if !valid.isEmpty {
+            pendingIncomingURLs.append(contentsOf: valid)
+        }
+    }
+
+    func refreshAll(extraPrefixes: [String] = []) async {
         isBusy = true
         lastError = nil
         await refreshBottles()
+        await refreshPrefixes(extraPrefixes: extraPrefixes)
         await refreshDoctor()
         await refreshCache()
         isBusy = false
@@ -222,6 +311,31 @@ final class BackendService: ObservableObject {
         editedOptions = info.options
     }
 
+    func refreshPrefixes(extraPrefixes: [String] = []) async {
+        var args = ["prefix", "list", "--json"]
+        let nonEmptyExtra = extraPrefixes.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !nonEmptyExtra.isEmpty {
+            args.append("--extra-prefix")
+            args.append(contentsOf: nonEmptyExtra)
+        }
+        let res = await runCLI(arguments: args)
+        if res.exitCode != 0 {
+            appendConsole("[prefix list] ERROR: \(res.stderr)")
+            return
+        }
+        guard let data = res.stdout.data(using: .utf8) else { return }
+        do {
+            let decoded = try JSONDecoder().decode(PrefixListResponse.self, from: data)
+            prefixesDir = decoded.prefixesDir
+            prefixes = decoded.prefixes
+            if selectedPrefixPath.isEmpty || !decoded.prefixes.contains(where: { $0.path == selectedPrefixPath }) {
+                selectedPrefixPath = decoded.prefixes.first?.path ?? ""
+            }
+        } catch {
+            appendConsole("[prefix list] decode error: \(error)")
+        }
+    }
+
     func refreshDoctor() async {
         let res = await runCLI(arguments: ["doctor", "--json"])
         if res.exitCode != 0 && res.exitCode != 2 {
@@ -232,8 +346,7 @@ final class BackendService: ObservableObject {
         rawDoctorJSON = res.stdout
         guard let data = res.stdout.data(using: .utf8) else { return }
         do {
-            let decoded = try JSONDecoder().decode(DoctorResponse.self, from: data)
-            doctorResponse = decoded
+            doctorResponse = try JSONDecoder().decode(DoctorResponse.self, from: data)
         } catch {
             lastError = "Failed to decode doctor JSON: \(error.localizedDescription)"
             appendConsole("[doctor] decode error: \(error)")
@@ -254,6 +367,458 @@ final class BackendService: ObservableObject {
             lastError = "Failed to decode cache JSON: \(error.localizedDescription)"
             appendConsole("[cache] decode error: \(error)")
         }
+    }
+
+    func createPrefix(
+        name: String,
+        wineRoot: String,
+        cjkFonts: Bool,
+        dpi: Int,
+        preset: String,
+        noWinetricks: Bool = false
+    ) async -> PrefixSummary? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            lastError = "Prefix name is required."
+            return nil
+        }
+        let safeFolder = cleanName.replacingOccurrences(of: "/", with: "_")
+        let targetPath = defaultPrefixesRoot.appendingPathComponent(safeFolder).path
+
+        isBusy = true
+        lastError = nil
+        var args = [
+            "prefix", "init",
+            "--prefix", targetPath,
+            "--wine", wineRoot.isEmpty ? "auto" : wineRoot,
+            "--name", cleanName,
+            "--dpi", "\(dpi)",
+            "--preset", preset,
+            "--json",
+        ]
+        if cjkFonts { args.append("--cjk-fonts") }
+        if noWinetricks { args.append("--no-winetricks") }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+
+        let res = await runCLI(arguments: args)
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.isEmpty ? res.stdout : res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            isBusy = false
+            return nil
+        }
+        await refreshPrefixes()
+        selectedPrefixPath = targetPath
+        isBusy = false
+        return prefixes.first(where: { $0.path == targetPath })
+    }
+
+    func applyCJKFonts(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, dpi: Int? = nil) async -> Bool {
+        isBusy = true
+        lastError = nil
+        var args = ["prefix", "cjk-fonts", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+            if let wineRoot, !wineRoot.isEmpty {
+                args += ["--wine", wineRoot]
+            }
+        } else {
+            isBusy = false
+            return false
+        }
+        if let dpi {
+            args += ["--dpi", "\(dpi)"]
+        }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        isBusy = false
+        return res.exitCode == 0
+    }
+
+    func applyDPI(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, dpi: Int) async -> Bool {
+        isBusy = true
+        lastError = nil
+        var args = ["prefix", "dpi", "--dpi", "\(dpi)", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+            if let wineRoot, !wineRoot.isEmpty {
+                args += ["--wine", wineRoot]
+            }
+        } else {
+            isBusy = false
+            return false
+        }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        isBusy = false
+        return res.exitCode == 0
+    }
+
+    func runWinetricks(prefixPath: String, wineRoot: String?, preset: String?, verbs: [String], force: Bool = false) async -> Bool {
+        isBusy = true
+        lastError = nil
+        var args = ["prefix", "winetricks", "--prefix", prefixPath, "--json"]
+        if let wineRoot, !wineRoot.isEmpty {
+            args += ["--wine", wineRoot]
+        }
+        if let preset, !preset.isEmpty {
+            args += ["--preset", preset]
+        }
+        if !verbs.isEmpty {
+            args.append("--verbs")
+            args.append(contentsOf: verbs)
+        }
+        if force {
+            args.append("--force")
+        }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        isBusy = false
+        return res.exitCode == 0
+    }
+
+    func linkGreenFolder(prefixPath: String?, crossoverBottle: String?, sourceURL: URL, customName: String? = nil) async -> LinkFolderResponse? {
+        var args = ["prefix", "link-folder", "--source", sourceURL.path, "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+        } else {
+            lastError = "No target prefix or CrossOver bottle selected."
+            return nil
+        }
+        if let customName, !customName.isEmpty {
+            args += ["--name", customName]
+        }
+        let res = await runCLI(arguments: args)
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            return nil
+        }
+        guard let data = res.stdout.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(LinkFolderResponse.self, from: data)
+    }
+
+    func scanFolderExecutables(folderURL: URL, prefixPath: String? = nil) async -> ScanExeResponse? {
+        var args = ["prefix", "scan-exe", "--folder", folderURL.path, "--json"]
+        if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+        }
+        let res = await runCLI(arguments: args)
+        if res.exitCode != 0 {
+            return nil
+        }
+        guard let data = res.stdout.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(ScanExeResponse.self, from: data)
+    }
+
+    func scanShortcuts(prefixPath: String?, crossoverBottle: String?) async -> [DiscoveredShortcut] {
+        var args = ["prefix", "scan-shortcuts", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+        } else {
+            return []
+        }
+        let res = await runCLI(arguments: args)
+        guard res.exitCode == 0,
+              let data = res.stdout.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(ScanShortcutsResponse.self, from: data) else {
+            return []
+        }
+        return decoded.shortcuts
+    }
+
+    func extractIcon(exeHostPath: String, outPngPath: String) async -> Bool {
+        let res = await runCLI(arguments: ["prefix", "extract-icon", "--exe", exeHostPath, "--out", outPngPath, "--json"])
+        return res.exitCode == 0 && FileManager.default.fileExists(atPath: outPngPath)
+    }
+
+    func launchPrefixTool(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, tool: String) async {
+        var args = ["prefix", "tool"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+            if let wineRoot, !wineRoot.isEmpty {
+                args += ["--wine", wineRoot]
+            }
+        } else {
+            return
+        }
+        args.append(tool)
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+    }
+
+    func deletePrefixDirectory(path: String) async -> Bool {
+        let target = URL(fileURLWithPath: path).standardizedFileURL
+        guard !target.path.contains("/Applications/CrossOver.app") else {
+            lastError = "Refusing to touch CrossOver.app"
+            return false
+        }
+        await launchPrefixTool(prefixPath: target.path, wineRoot: nil, crossoverBottle: nil, tool: "kill")
+        do {
+            try FileManager.default.removeItem(at: target)
+            await refreshPrefixes()
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func runInstallerApp(
+        installerURL: URL,
+        mode: LaunchTargetMode,
+        selectedBottle: String,
+        wineRoot: String,
+        prefixPath: String,
+        backend: GraphicsBackend,
+        autoInit: Bool,
+        cjkFonts: Bool,
+        dpi: Int,
+        preset: String,
+        useChineseLocale: Bool
+    ) async -> InstallAppResponse? {
+        guard !cliScriptPath.isEmpty else {
+            lastError = "gptk-x86 CLI script not found."
+            return nil
+        }
+
+        isInstallingApp = true
+        lastError = nil
+        var args = ["prefix", "install-app", "--installer", installerURL.path, "--backend", backend.rawValue]
+        switch mode {
+        case .crossoverBottle:
+            args += ["--crossover", selectedBottle]
+        case .customWine:
+            args += ["--prefix", prefixPath, "--wine", wineRoot.isEmpty ? "auto" : wineRoot]
+            if autoInit { args.append("--auto-init") }
+            if cjkFonts { args.append("--cjk-fonts") }
+            args += ["--dpi", "\(dpi)", "--preset", preset]
+        }
+        if useChineseLocale {
+            args += ["--locale", "zh_CN.UTF-8"]
+        }
+
+        liveLog = "$ gptk-x86 " + args.joined(separator: " ") + "\n"
+        let script = cliScriptPath
+        let env = buildCLIEnvironment()
+
+        let result = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                proc.arguments = [script] + args
+                proc.environment = env
+
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+
+                do {
+                    try proc.run()
+                } catch {
+                    continuation.resume(returning: CLIResult(exitCode: 1, stdout: "", stderr: error.localizedDescription))
+                    return
+                }
+
+                var outBuf = Data()
+                var errBuf = Data()
+                let lock = NSLock()
+                outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+                    let d = h.availableData
+                    if d.isEmpty { h.readabilityHandler = nil; return }
+                    lock.lock(); outBuf.append(d); lock.unlock()
+                    if let t = String(data: d, encoding: .utf8) {
+                        DispatchQueue.main.async { self?.appendLiveLog(t) }
+                    }
+                }
+                errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+                    let d = h.availableData
+                    if d.isEmpty { h.readabilityHandler = nil; return }
+                    lock.lock(); errBuf.append(d); lock.unlock()
+                    if let t = String(data: d, encoding: .utf8) {
+                        DispatchQueue.main.async { self?.appendLiveLog(t) }
+                    }
+                }
+                proc.waitUntilExit()
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
+
+                continuation.resume(returning: CLIResult(
+                    exitCode: proc.terminationStatus,
+                    stdout: String(data: outBuf, encoding: .utf8) ?? "",
+                    stderr: String(data: errBuf, encoding: .utf8) ?? ""
+                ))
+            }
+        }
+
+        await refreshPrefixes()
+        isInstallingApp = false
+
+        let marker = "PORT86_INSTALL_RESULT_JSON:"
+        for line in result.stdout.components(separatedBy: .newlines).reversed() {
+            if let range = line.range(of: marker) {
+                let jsonStr = String(line[range.upperBound...])
+                if let data = jsonStr.data(using: .utf8),
+                   let parsed = try? JSONDecoder().decode(InstallAppResponse.self, from: data) {
+                    return parsed
+                }
+            }
+        }
+        if result.exitCode != 0 {
+            lastError = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    func fetchGcenxReleases() async {
+        isFetchingReleases = true
+        lastError = nil
+        let url = "https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases?per_page=10"
+        var res = await runExecutableDirect(
+            path: "/usr/bin/curl",
+            arguments: ["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", url]
+        )
+        if res.exitCode != 0 {
+            res = await runExecutableDirect(
+                path: "/usr/bin/curl",
+                arguments: ["-fsSL", "--max-time", "20", "-x", "http://127.0.0.1:7890", "-H", "Accept: application/vnd.github+json", url]
+            )
+        }
+        isFetchingReleases = false
+        if res.exitCode != 0 {
+            lastError = "Failed to fetch Gcenx releases: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
+            return
+        }
+        guard let data = res.stdout.data(using: .utf8) else { return }
+        do {
+            let decoded = try JSONDecoder().decode([GcenxRelease].self, from: data)
+            gcenxReleases = decoded.map { rel in
+                let filtered = rel.assets.filter { a in
+                    let low = a.name.lowercased()
+                    return (low.hasSuffix(".tar.xz") || low.hasSuffix(".tar.gz")) && low.contains("wine")
+                }
+                return GcenxRelease(tagName: rel.tagName, name: rel.name, prerelease: rel.prerelease, publishedAt: rel.publishedAt, assets: filtered)
+            }.filter { !$0.assets.isEmpty }
+        } catch {
+            lastError = "Failed to decode Gcenx releases: \(error.localizedDescription)"
+        }
+    }
+
+    func downloadAndInstallGcenxAsset(_ asset: GcenxReleaseAsset, tagName: String) async -> Bool {
+        isDownloadingEngine = true
+        lastError = nil
+        downloadStatusText = "Downloading \(asset.name)..."
+        appendConsole("[engine] downloading \(asset.browserDownloadUrl)")
+
+        let fm = FileManager.default
+        let tmpArchive = fm.temporaryDirectory.appendingPathComponent("port86-\(UUID().uuidString)-\(asset.name)")
+        defer { try? fm.removeItem(at: tmpArchive) }
+
+        var res = await runExecutableDirect(
+            path: "/usr/bin/curl",
+            arguments: ["-fL", "--retry", "2", "--max-time", "600", "-o", tmpArchive.path, asset.browserDownloadUrl]
+        )
+        if res.exitCode != 0 {
+            downloadStatusText = "Retrying via Clash proxy..."
+            res = await runExecutableDirect(
+                path: "/usr/bin/curl",
+                arguments: ["-fL", "--retry", "2", "--max-time", "600", "-x", "http://127.0.0.1:7890", "-o", tmpArchive.path, asset.browserDownloadUrl]
+            )
+        }
+        guard res.exitCode == 0 else {
+            lastError = "Download failed: \(res.stderr)"
+            isDownloadingEngine = false
+            downloadStatusText = ""
+            return false
+        }
+
+        downloadStatusText = "Extracting \(asset.name)..."
+        let safeTag = tagName.replacingOccurrences(of: "/", with: "_")
+        let destDir = defaultEnginesRoot.appendingPathComponent(safeTag, isDirectory: true)
+        try? fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+        let tarRes = await runExecutableDirect(path: "/usr/bin/tar", arguments: ["-xf", tmpArchive.path, "-C", destDir.path])
+        isDownloadingEngine = false
+        downloadStatusText = ""
+        if tarRes.exitCode != 0 {
+            lastError = "Extraction failed: \(tarRes.stderr)"
+            return false
+        }
+        await refreshBottles()
+        await refreshDoctor()
+        return true
+    }
+
+    func importLocalWineEngine(url: URL) async -> Bool {
+        let fm = FileManager.default
+        isDownloadingEngine = true
+        lastError = nil
+        try? fm.createDirectory(at: defaultEnginesRoot, withIntermediateDirectories: true)
+
+        let low = url.lastPathComponent.lowercased()
+        if url.pathExtension.lowercased() == "app" {
+            let dest = defaultEnginesRoot.appendingPathComponent(url.lastPathComponent, isDirectory: true)
+            try? fm.removeItem(at: dest)
+            do {
+                try fm.copyItem(at: url, to: dest)
+            } catch {
+                lastError = error.localizedDescription
+                isDownloadingEngine = false
+                return false
+            }
+        } else if low.hasSuffix(".tar.xz") || low.hasSuffix(".tar.gz") || low.hasSuffix(".tgz") || low.hasSuffix(".txz") {
+            let stem = url.deletingPathExtension().deletingPathExtension().lastPathComponent
+            let dest = defaultEnginesRoot.appendingPathComponent(stem.isEmpty ? "ImportedWine" : stem, isDirectory: true)
+            try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
+            downloadStatusText = "Extracting \(url.lastPathComponent)..."
+            let res = await runExecutableDirect(path: "/usr/bin/tar", arguments: ["-xf", url.path, "-C", dest.path])
+            if res.exitCode != 0 {
+                lastError = "Extraction failed: \(res.stderr)"
+                isDownloadingEngine = false
+                downloadStatusText = ""
+                return false
+            }
+        } else {
+            lastError = "Select a Wine *.app bundle or .tar.xz/.tar.gz archive."
+            isDownloadingEngine = false
+            return false
+        }
+
+        isDownloadingEngine = false
+        downloadStatusText = ""
+        await refreshBottles()
+        await refreshDoctor()
+        return true
     }
 
     func optionArguments(from opts: BottleOptions, includeClearDirs: Bool) -> [String] {
@@ -410,60 +975,68 @@ final class BackendService: ObservableObject {
         return out
     }
 
-    func buildRunArguments(config: LauncherConfig, dryRun: Bool) -> [String]? {
-        let exe = config.exePath.trimmingCharacters(in: .whitespacesAndNewlines)
+    func buildRunArguments(item: LibraryItem, dryRun: Bool) -> [String]? {
+        let exe = item.exePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !exe.isEmpty else {
-            lastError = "Please select a Windows .exe executable first."
+            lastError = "Executable path is empty."
             return nil
         }
 
         var args = ["run"]
-        switch config.mode {
+        switch item.runnerMode {
         case .crossoverBottle:
-            guard !config.selectedBottle.isEmpty else {
+            guard !item.selectedBottle.isEmpty else {
                 lastError = "No CrossOver bottle selected."
                 return nil
             }
-            args += ["--crossover", config.selectedBottle]
+            args += ["--crossover", item.selectedBottle]
         case .customWine:
-            guard !config.wineRoot.isEmpty, !config.winePrefix.isEmpty else {
-                lastError = "Custom Wine root and WINEPREFIX are both required."
+            guard !item.winePrefix.isEmpty else {
+                lastError = "Target Wine prefix is required."
                 return nil
             }
-            args += ["--wine", config.wineRoot, "--prefix", config.winePrefix]
+            args += ["--wine", item.wineRoot.isEmpty ? "auto" : item.wineRoot, "--prefix", item.winePrefix]
+        }
+
+        args += ["--backend", item.graphicsBackend.rawValue]
+        let cwd = item.workingDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cwd.isEmpty {
+            args += ["--cwd", cwd]
+        }
+        if item.useChineseLocale {
+            args += ["--locale", "zh_CN.UTF-8"]
+        }
+        for key in item.customEnv.keys.sorted() {
+            if let val = item.customEnv[key], !key.isEmpty {
+                args += ["--env", "\(key)=\(val)"]
+            }
         }
 
         if dryRun { args.append("--dry-run") }
-        var effectiveOpts = config.options
-        if config.noCache { effectiveOpts.cacheDir = "" }
+        var effectiveOpts = item.options
+        if item.noCache { effectiveOpts.cacheDir = "" }
         args.append(contentsOf: optionArguments(from: effectiveOpts, includeClearDirs: false))
-        if config.noCache { args.append("--no-cache") }
-        if config.profile { args.append("--profile") }
+        if item.noCache { args.append("--no-cache") }
+        if item.profile { args.append("--profile") }
         args.append("--")
         args.append(exe)
-        args.append(contentsOf: splitShellArgs(config.argumentsText))
+        args.append(contentsOf: splitShellArgs(item.arguments))
         return args
     }
 
-    func runDryPreview(config: LauncherConfig) async {
-        guard let args = buildRunArguments(config: config, dryRun: true) else { return }
-        launcherLog += "$ gptk-x86 " + args.joined(separator: " ") + "\n"
-        let res = await runCLI(arguments: args)
-        appendLauncher(res.stdout)
-        appendLauncher(res.stderr)
-    }
-
-    func launchExecutable(config: LauncherConfig) {
+    func launchLibraryItem(_ item: LibraryItem, store: LibraryStore) {
         guard !isGameRunning else { return }
         guard !cliScriptPath.isEmpty else {
             lastError = "gptk-x86 CLI script not found."
             return
         }
-        guard let args = buildRunArguments(config: config, dryRun: false) else { return }
+        guard let args = buildRunArguments(item: item, dryRun: false) else { return }
 
         lastError = nil
-        launcherLog = "$ gptk-x86 " + args.joined(separator: " ") + "\n"
+        liveLog = "$ gptk-x86 " + args.joined(separator: " ") + "\n"
         isGameRunning = true
+        runningItemID = item.id
+        store.markLaunched(id: item.id)
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -477,26 +1050,16 @@ final class BackendService: ObservableObject {
 
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-                return
-            }
+            if data.isEmpty { handle.readabilityHandler = nil; return }
             if let text = String(data: data, encoding: .utf8) {
-                DispatchQueue.main.async {
-                    self?.appendLauncher(text)
-                }
+                DispatchQueue.main.async { self?.appendLiveLog(text) }
             }
         }
         errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-                return
-            }
+            if data.isEmpty { handle.readabilityHandler = nil; return }
             if let text = String(data: data, encoding: .utf8) {
-                DispatchQueue.main.async {
-                    self?.appendLauncher(text)
-                }
+                DispatchQueue.main.async { self?.appendLiveLog(text) }
             }
         }
 
@@ -504,8 +1067,9 @@ final class BackendService: ObservableObject {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
             DispatchQueue.main.async {
-                self?.appendLauncher("\n[process exited with code \(terminated.terminationStatus)]\n")
+                self?.appendLiveLog("\n[process exited with code \(terminated.terminationStatus)]\n")
                 self?.isGameRunning = false
+                self?.runningItemID = nil
                 self?.runningProcess = nil
             }
         }
@@ -517,14 +1081,67 @@ final class BackendService: ObservableObject {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
             isGameRunning = false
+            runningItemID = nil
             runningProcess = nil
             lastError = error.localizedDescription
-            appendLauncher("Launch error: \(error.localizedDescription)\n")
+            appendLiveLog("Launch error: \(error.localizedDescription)\n")
         }
     }
 
-    func stopRunningGame() {
+    func forceStopLibraryItem(_ item: LibraryItem?) async {
         runningProcess?.terminate()
+        if let item {
+            switch item.runnerMode {
+            case .crossoverBottle:
+                await launchPrefixTool(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, tool: "kill")
+            case .customWine:
+                await launchPrefixTool(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, tool: "kill")
+            }
+        }
+    }
+
+    func revealItemDirectory(_ item: LibraryItem) {
+        if let linked = item.linkedSourceFolder, FileManager.default.fileExists(atPath: linked) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: linked)])
+            return
+        }
+        if let host = resolveHostPath(forPath: item.exePath, item: item) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: host)])
+            return
+        }
+        if item.runnerMode == .customWine && !item.winePrefix.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.winePrefix)])
+        } else if item.runnerMode == .crossoverBottle,
+                  let bottle = bottlesResponse?.bottles.first(where: { $0.bottle == item.selectedBottle }) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bottle.bottlePath)])
+        }
+    }
+
+    func resolveHostPath(forPath rawPath: String, item: LibraryItem) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if FileManager.default.fileExists(atPath: trimmed) {
+            return trimmed
+        }
+        if trimmed.count >= 2 && trimmed[trimmed.index(after: trimmed.startIndex)] == ":" && trimmed.uppercased().hasPrefix("C") {
+            let rootPath: String
+            switch item.runnerMode {
+            case .customWine:
+                rootPath = item.winePrefix
+            case .crossoverBottle:
+                rootPath = bottlesResponse?.bottles.first(where: { $0.bottle == item.selectedBottle })?.bottlePath ?? ""
+            }
+            if !rootPath.isEmpty {
+                let rel = String(trimmed.dropFirst(2))
+                    .replacingOccurrences(of: "\\", with: "/")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let host = URL(fileURLWithPath: rootPath).appendingPathComponent("drive_c").appendingPathComponent(rel).path
+                if FileManager.default.fileExists(atPath: host) {
+                    return host
+                }
+                return URL(fileURLWithPath: host).deletingLastPathComponent().path
+            }
+        }
+        return nil
     }
 
     func revealInFinder(path: String) {

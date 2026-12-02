@@ -1,23 +1,53 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+final class OpenURLRouter {
+    static let shared = OpenURLRouter()
+    var buffered: [URL] = []
+    var handler: (([URL]) -> Void)? {
+        didSet {
+            if let handler, !buffered.isEmpty {
+                let items = buffered
+                buffered.removeAll()
+                handler(items)
+            }
+        }
+    }
+
+    func receive(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if let handler {
+            handler(urls)
+        } else {
+            buffered.append(contentsOf: urls)
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
         DispatchQueue.main.async {
             for window in NSApplication.shared.windows {
-                window.minSize = NSSize(width: 940, height: 640)
+                window.minSize = NSSize(width: 980, height: 660)
                 let cur = window.frame
-                if cur.width < 1060 || cur.height < 720 {
-                    let targetW = max(cur.width, 1080)
-                    let targetH = max(cur.height, 740)
+                if cur.width < 1100 || cur.height < 740 {
+                    let targetW = max(cur.width, 1120)
+                    let targetH = max(cur.height, 750)
                     window.setFrame(
                         NSRect(x: cur.origin.x, y: cur.origin.y - (targetH - cur.height), width: targetW, height: targetH),
                         display: true
                     )
                 }
             }
+        }
+    }
+
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        Task { @MainActor in
+            OpenURLRouter.shared.receive(urls)
         }
     }
 
@@ -30,8 +60,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct Port86App: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var service = BackendService()
+    @StateObject private var libraryStore = LibraryStore()
     @StateObject private var l10n = L10n()
-    @State private var selectedTab: PatcherTab = .bottles
+    @State private var selectedTab: PatcherTab = .library
 
     var body: some Scene {
         WindowGroup("Port86") {
@@ -40,13 +71,20 @@ struct Port86App: App {
                 Divider()
                 detailArea
             }
-            .frame(minWidth: 940, minHeight: 640)
+            .frame(minWidth: 980, minHeight: 660)
             .environmentObject(l10n)
             .task {
-                await service.refreshAll()
+                OpenURLRouter.shared.handler = { urls in
+                    selectedTab = .library
+                    service.handleIncomingURLs(urls)
+                }
+                let extra = Array(Set(libraryStore.items.compactMap {
+                    $0.runnerMode == .customWine && !$0.winePrefix.isEmpty ? $0.winePrefix : nil
+                }))
+                await service.refreshAll(extraPrefixes: extra)
             }
         }
-        .defaultSize(width: 1100, height: 740)
+        .defaultSize(width: 1140, height: 760)
     }
 
     private var sidebar: some View {
@@ -55,7 +93,7 @@ struct Port86App: App {
                 Text("Port86")
                     .font(.headline.bold())
                     .lineLimit(1)
-                Text(l10n.t("D3DMetal-x86 控制中心", "D3DMetal-x86 Control Center"))
+                Text(l10n.t("Windows 软件与游戏中心", "Windows Apps & Games"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -118,7 +156,7 @@ struct Port86App: App {
             }
             .padding(12)
         }
-        .frame(width: 196)
+        .frame(width: 204)
         .frame(maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .controlBackgroundColor))
     }
@@ -146,10 +184,10 @@ struct Port86App: App {
             }
 
             switch selectedTab {
-            case .bottles:
-                BottlesView(service: service)
-            case .launcher:
-                LauncherView(service: service)
+            case .library:
+                LibraryView(service: service, store: libraryStore)
+            case .engines:
+                EnginesAndPrefixesView(service: service)
             case .cache:
                 CacheView(service: service)
             case .doctor:

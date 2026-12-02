@@ -1,0 +1,1089 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct InstallExecutableSheet: View {
+    @ObservedObject var service: BackendService
+    @ObservedObject var store: LibraryStore
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+
+    let initialURL: URL?
+
+    @State private var exeURLString: String = ""
+    @State private var mode: LaunchTargetMode = .customWine
+    @State private var selectedBottle: String = ""
+    @State private var selectedPrefixPath: String = ""
+    @State private var createNewPrefix: Bool = false
+    @State private var newPrefixName: String = "DefaultApps"
+    @State private var wineRoot: String = ""
+    @State private var cjkFonts: Bool = true
+    @State private var dpi: Int = 96
+    @State private var preset: String = "none"
+    @State private var category: AppCategory = .app
+    @State private var backend: GraphicsBackend = .wineNative
+    @State private var useChineseLocale: Bool = true
+    @State private var customTitle: String = ""
+    @State private var installResponse: InstallAppResponse?
+    @State private var selectedShortcutIDs: Set<String> = []
+    @State private var directMode: Bool = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    fileSection
+                    containerSection
+                    optionsSection
+                    if let resp = installResponse {
+                        discoveredSection(resp)
+                    }
+                    if service.isInstallingApp || !service.liveLog.isEmpty {
+                        installLogBox
+                    }
+                }
+                .padding(16)
+            }
+            Divider()
+            footer
+        }
+        .frame(width: 660, height: 600)
+        .onAppear {
+            if let initialURL {
+                exeURLString = initialURL.path
+                customTitle = initialURL.deletingPathExtension().lastPathComponent
+                let low = initialURL.lastPathComponent.lowercased()
+                if low.contains("setup") || low.contains("install") || initialURL.pathExtension.lowercased() == "msi" {
+                    directMode = false
+                    category = .app
+                    backend = .wineNative
+                } else {
+                    category = .game
+                    backend = .d3dmetal
+                }
+            }
+            if selectedBottle.isEmpty {
+                selectedBottle = service.bottlesResponse?.bottles.first?.bottle ?? ""
+            }
+            if wineRoot.isEmpty {
+                wineRoot = service.detectedWineEngines.first?.wineRoot ?? ""
+            }
+            if let firstPrefix = service.prefixes.first {
+                selectedPrefixPath = firstPrefix.path
+                createNewPrefix = false
+            } else {
+                createNewPrefix = true
+            }
+            if mode == .customWine && service.prefixes.isEmpty && service.detectedWineEngines.isEmpty && !(service.bottlesResponse?.bottles.isEmpty ?? true) {
+                mode = .crossoverBottle
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Label(l10n.t("安装或接入 Windows 程序 (.exe / .msi)", "Install or Add Windows Program (.exe / .msi)"), systemImage: "plus.app.fill")
+                .font(.headline)
+            Spacer()
+            Button(l10n.t("关闭", "Close")) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var fileSection: some View {
+        GroupBox(l10n.t("1. 选择 .exe 或 .msi 文件", "1. Select .exe or .msi File")) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    TextField("/path/to/installer.exe or .msi", text: $exeURLString)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                    Button(l10n.t("浏览…", "Browse…")) {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = true
+                        panel.canChooseDirectories = false
+                        panel.allowsMultipleSelection = false
+                        var types: [UTType] = []
+                        if let e = UTType(filenameExtension: "exe") { types.append(e) }
+                        if let m = UTType(filenameExtension: "msi") { types.append(m) }
+                        if !types.isEmpty { panel.allowedContentTypes = types }
+                        if panel.runModal() == .OK, let u = panel.url {
+                            exeURLString = u.path
+                            customTitle = u.deletingPathExtension().lastPathComponent
+                        }
+                    }
+                    .controlSize(.small)
+                }
+
+                Toggle(
+                    l10n.t("这是绿色单文件程序（无需运行安装向导，直接加入应用库）", "Standalone single executable (skip installer wizard, add directly to Library)"),
+                    isOn: $directMode
+                )
+                .font(.caption)
+                .disabled(exeURLString.lowercased().hasSuffix(".msi"))
+            }
+            .padding(6)
+        }
+    }
+
+    private var containerSection: some View {
+        GroupBox(l10n.t("2. 选择目标容器与 Wine 引擎", "2. Target Container & Wine Engine")) {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("", selection: $mode) {
+                    ForEach(LaunchTargetMode.allCases) { m in
+                        Text(m.title(l10n)).tag(m)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+
+                if mode == .crossoverBottle {
+                    Picker(l10n.t("CrossOver 容器：", "Bottle:"), selection: $selectedBottle) {
+                        ForEach(service.bottlesResponse?.bottles ?? []) { b in
+                            Text("\(b.bottle) (\(b.installed ? "D3DMetal-x86" : l10n.t("原生", "Stock")))").tag(b.bottle)
+                        }
+                    }
+                } else {
+                    Picker(l10n.t("Wine 引擎：", "Wine Engine:"), selection: $wineRoot) {
+                        ForEach(service.detectedWineEngines) { eng in
+                            Text("\(eng.name) (v\(eng.version))").tag(eng.wineRoot)
+                        }
+                    }
+
+                    Toggle(l10n.t("新建独立容器", "Create New Prefix"), isOn: $createNewPrefix)
+                        .font(.caption)
+
+                    if createNewPrefix {
+                        HStack(spacing: 8) {
+                            Text(l10n.t("容器名称：", "Prefix Name:"))
+                                .font(.caption)
+                                .frame(width: 82, alignment: .leading)
+                            TextField("DefaultApps", text: $newPrefixName)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        HStack(spacing: 12) {
+                            Toggle(l10n.t("注入 macOS 中文字库（防乱码）", "Offline macOS CJK Fonts"), isOn: $cjkFonts)
+                                .font(.caption)
+                            Picker("DPI:", selection: $dpi) {
+                                Text("96 (100%)").tag(96)
+                                Text("120 (125%)").tag(120)
+                                Text("144 (150%)").tag(144)
+                                Text("192 (200%)").tag(192)
+                            }
+                            .frame(width: 170)
+                        }
+                        Picker(l10n.t("运行库预设：", "Preset:"), selection: $preset) {
+                            Text(l10n.t("仅中文字库（离线秒完）", "CJK Fonts Only (Instant)")).tag("none")
+                            Text(l10n.t("日常软件预设 (vcrun2022+riched20+gdiplus+corefonts)", "Daily App Preset")).tag("app")
+                            Text(l10n.t("3D 游戏预设 (vcrun2022+d3dcompiler_47)", "3D Game Preset")).tag("game")
+                        }
+                    } else {
+                        Picker(l10n.t("已有容器：", "Existing Prefix:"), selection: $selectedPrefixPath) {
+                            ForEach(service.prefixes) { p in
+                                Text("\(p.name) (\(p.cjkFontsPresent ? l10n.t("已配中文", "CJK") : l10n.t("未配中文", "No CJK")))").tag(p.path)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private var optionsSection: some View {
+        GroupBox(l10n.t("3. 分类与渲染后端", "3. Category & Graphics Backend")) {
+            VStack(alignment: .leading, spacing: 8) {
+                if directMode {
+                    HStack(spacing: 8) {
+                        Text(l10n.t("显示名称：", "Display Name:")).font(.caption).frame(width: 82, alignment: .leading)
+                        TextField("App Name", text: $customTitle).textFieldStyle(.roundedBorder)
+                    }
+                }
+                HStack(spacing: 16) {
+                    Picker(l10n.t("分类：", "Category:"), selection: $category) {
+                        ForEach(AppCategory.allCases) { c in Text(c.title(l10n)).tag(c) }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 240)
+
+                    Picker(l10n.t("图形：", "Backend:"), selection: $backend) {
+                        ForEach(GraphicsBackend.allCases) { b in Text(b.title(l10n)).tag(b) }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 280)
+                }
+                Toggle("LC_ALL=zh_CN.UTF-8", isOn: $useChineseLocale)
+                    .font(.caption)
+            }
+            .padding(6)
+        }
+    }
+
+    private func discoveredSection(_ resp: InstallAppResponse) -> some View {
+        GroupBox(l10n.t("4. 捕获到的新增快捷方式 / 主程序 (\(resp.discoveredApps.count))", "4. Discovered Shortcuts / Executables (\(resp.discoveredApps.count))")) {
+            VStack(alignment: .leading, spacing: 6) {
+                if resp.discoveredApps.isEmpty {
+                    Text(l10n.t(
+                        "安装进程已结束，但未捕获到新的 .lnk 快捷方式或 Program Files 程序目录。你可以改用「导入绿色文件夹」或在容器 drive_c 中手动添加。",
+                        "Installer finished without new .lnk shortcuts or Program Files directories. Use 'Link Portable Folder' or pick an executable manually."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                } else {
+                    ForEach(resp.discoveredApps) { sc in
+                        Toggle(isOn: Binding(
+                            get: { selectedShortcutIDs.contains(sc.id) },
+                            set: { checked in
+                                if checked { selectedShortcutIDs.insert(sc.id) } else { selectedShortcutIDs.remove(sc.id) }
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sc.title).font(.subheadline.weight(.medium))
+                                Text(sc.targetWinPath)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private var installLogBox: some View {
+        GroupBox(l10n.t("安装输出日志", "Installer Output")) {
+            ScrollView {
+                Text(service.liveLog)
+                    .font(.system(.caption2, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(height: 110)
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            if service.isInstallingApp {
+                ProgressView().controlSize(.small)
+                Text(l10n.t("正在初始化容器与运行安装器…", "Preparing container & running installer…"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let resp = installResponse, !resp.discoveredApps.isEmpty {
+                Button(l10n.t("将选中项收入应用库", "Add Selected to Library")) {
+                    Task { await commitDiscovered(resp) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedShortcutIDs.isEmpty)
+            } else if directMode {
+                Button(l10n.t("直接加入应用库", "Add Directly to Library")) {
+                    Task { await addDirectExecutable() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canExecute)
+            } else {
+                Button(l10n.t("运行安装程序并自动扫描", "Run Installer & Capture Shortcuts")) {
+                    Task { await runInstallerFlow() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canExecute || service.isInstallingApp)
+            }
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var effectivePrefixPath: String {
+        if createNewPrefix {
+            let safe = (newPrefixName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "DefaultApps" : newPrefixName)
+                .replacingOccurrences(of: "/", with: "_")
+            return service.defaultPrefixesRoot.appendingPathComponent(safe).path
+        }
+        return selectedPrefixPath
+    }
+
+    private var canExecute: Bool {
+        guard !exeURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        switch mode {
+        case .crossoverBottle: return !selectedBottle.isEmpty
+        case .customWine: return !effectivePrefixPath.isEmpty && (!wineRoot.isEmpty || !service.detectedWineEngines.isEmpty)
+        }
+    }
+
+    private func runInstallerFlow() async {
+        let url = URL(fileURLWithPath: exeURLString)
+        let res = await service.runInstallerApp(
+            installerURL: url,
+            mode: mode,
+            selectedBottle: selectedBottle,
+            wineRoot: wineRoot,
+            prefixPath: effectivePrefixPath,
+            backend: backend,
+            autoInit: true,
+            cjkFonts: cjkFonts,
+            dpi: dpi,
+            preset: preset,
+            useChineseLocale: useChineseLocale
+        )
+        installResponse = res
+        if let res {
+            selectedShortcutIDs = Set(res.discoveredApps.map(\.id))
+        }
+    }
+
+    private func addDirectExecutable() async {
+        var targetPrefix = effectivePrefixPath
+        if mode == .customWine && createNewPrefix {
+            if let created = await service.createPrefix(
+                name: newPrefixName,
+                wineRoot: wineRoot,
+                cjkFonts: cjkFonts,
+                dpi: dpi,
+                preset: preset,
+                noWinetricks: preset == "none"
+            ) {
+                targetPrefix = created.path
+            }
+        }
+        let itemID = UUID()
+        let exeURL = URL(fileURLWithPath: exeURLString)
+        let title = customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? exeURL.deletingPathExtension().lastPathComponent
+            : customTitle
+        let iconOut = store.iconDestinationPath(for: itemID)
+        let gotIcon = await service.extractIcon(exeHostPath: exeURL.path, outPngPath: iconOut)
+
+        let item = LibraryItem(
+            id: itemID,
+            title: title,
+            category: category,
+            exePath: exeURL.path,
+            workingDir: exeURL.deletingLastPathComponent().path,
+            iconPath: gotIcon ? iconOut : "",
+            runnerMode: mode,
+            selectedBottle: selectedBottle,
+            wineRoot: wineRoot,
+            winePrefix: targetPrefix,
+            graphicsBackend: backend,
+            useChineseLocale: useChineseLocale
+        )
+        store.add(item)
+        dismiss()
+    }
+
+    private func commitDiscovered(_ resp: InstallAppResponse) async {
+        for sc in resp.discoveredApps where selectedShortcutIDs.contains(sc.id) {
+            let itemID = UUID()
+            var iconPath = ""
+            if let hostExe = sc.targetHostPath, !hostExe.isEmpty {
+                let iconOut = store.iconDestinationPath(for: itemID)
+                if await service.extractIcon(exeHostPath: hostExe, outPngPath: iconOut) {
+                    iconPath = iconOut
+                }
+            }
+            let item = LibraryItem(
+                id: itemID,
+                title: sc.title,
+                category: category,
+                exePath: sc.targetWinPath,
+                workingDir: sc.workingDir,
+                arguments: sc.arguments,
+                iconPath: iconPath,
+                runnerMode: mode,
+                selectedBottle: selectedBottle,
+                wineRoot: wineRoot,
+                winePrefix: mode == .customWine ? resp.root : "",
+                graphicsBackend: backend,
+                useChineseLocale: useChineseLocale
+            )
+            store.add(item)
+        }
+        dismiss()
+    }
+}
+
+struct ImportFolderSheet: View {
+    @ObservedObject var service: BackendService
+    @ObservedObject var store: LibraryStore
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+
+    let initialFolder: URL?
+
+    @State private var folderPath: String = ""
+    @State private var appTitle: String = ""
+    @State private var mode: LaunchTargetMode = .customWine
+    @State private var selectedBottle: String = ""
+    @State private var selectedPrefixPath: String = ""
+    @State private var createNewPrefix: Bool = false
+    @State private var newPrefixName: String = "DefaultApps"
+    @State private var wineRoot: String = ""
+    @State private var category: AppCategory = .game
+    @State private var backend: GraphicsBackend = .d3dmetal
+    @State private var useChineseLocale: Bool = true
+    @State private var isScanning: Bool = false
+    @State private var scanResult: LinkFolderResponse?
+    @State private var selectedCandidateID: String = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label(l10n.t("导入绿色 / 免安装软件文件夹", "Link Portable App / Game Folder"), systemImage: "folder.badge.plus")
+                    .font(.headline)
+                Spacer()
+                Button(l10n.t("关闭", "Close")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(14)
+            .background(Color(nsColor: .controlBackgroundColor))
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    GroupBox(l10n.t("1. 选择绿色文件夹（零拷贝符号链接进容器）", "1. Select Portable Folder (Zero-Copy Symlink into Container)")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                TextField("/path/to/PortableApp", text: $folderPath)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption.monospaced())
+                                Button(l10n.t("选择文件夹…", "Choose Folder…")) {
+                                    let panel = NSOpenPanel()
+                                    panel.canChooseFiles = false
+                                    panel.canChooseDirectories = true
+                                    panel.allowsMultipleSelection = false
+                                    if panel.runModal() == .OK, let u = panel.url {
+                                        folderPath = u.path
+                                        appTitle = u.lastPathComponent
+                                    }
+                                }
+                                .controlSize(.small)
+                            }
+                            HStack(spacing: 8) {
+                                Text(l10n.t("应用名称：", "Title:")).font(.caption).frame(width: 72, alignment: .leading)
+                                TextField("App Name", text: $appTitle).textFieldStyle(.roundedBorder)
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox(l10n.t("2. 目标容器与启动配置", "2. Target Container & Runtime")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Picker("", selection: $mode) {
+                                ForEach(LaunchTargetMode.allCases) { m in Text(m.title(l10n)).tag(m) }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+
+                            if mode == .crossoverBottle {
+                                Picker(l10n.t("CrossOver 容器：", "Bottle:"), selection: $selectedBottle) {
+                                    ForEach(service.bottlesResponse?.bottles ?? []) { b in
+                                        Text(b.bottle).tag(b.bottle)
+                                    }
+                                }
+                            } else {
+                                Picker(l10n.t("Wine 引擎：", "Wine Engine:"), selection: $wineRoot) {
+                                    ForEach(service.detectedWineEngines) { eng in
+                                        Text("\(eng.name) (v\(eng.version))").tag(eng.wineRoot)
+                                    }
+                                }
+                                Toggle(l10n.t("新建独立容器（自动注入 macOS 中文字库）", "Create New Prefix (with Offline macOS CJK Fonts)"), isOn: $createNewPrefix)
+                                    .font(.caption)
+                                if createNewPrefix {
+                                    TextField("DefaultApps", text: $newPrefixName).textFieldStyle(.roundedBorder)
+                                } else {
+                                    Picker(l10n.t("目标容器：", "Prefix:"), selection: $selectedPrefixPath) {
+                                        ForEach(service.prefixes) { p in Text(p.name).tag(p.path) }
+                                    }
+                                }
+                            }
+
+                            HStack(spacing: 14) {
+                                Picker(l10n.t("分类：", "Category:"), selection: $category) {
+                                    ForEach(AppCategory.allCases) { c in Text(c.title(l10n)).tag(c) }
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 240)
+
+                                Picker(l10n.t("图形：", "Backend:"), selection: $backend) {
+                                    ForEach(GraphicsBackend.allCases) { b in Text(b.title(l10n)).tag(b) }
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 280)
+                            }
+                            Toggle("LC_ALL=zh_CN.UTF-8", isOn: $useChineseLocale)
+                                .font(.caption)
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox(l10n.t("3. 智能递归扫描结果 (.exe 候选)", "3. Recursive .exe Scanner Candidates")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Button {
+                                    Task { await performLinkAndScan() }
+                                } label: {
+                                    Label(l10n.t("链接进容器并递归扫描 .exe", "Link Folder & Scan .exe"), systemImage: "link.badge.plus")
+                                }
+                                .disabled(isScanning || !canLink)
+                                if isScanning { ProgressView().controlSize(.small) }
+                                Spacer()
+                            }
+
+                            if let res = scanResult {
+                                Text(l10n.t("已链接到容器路径：", "Symlinked at: ") + (res.windowsDir ?? res.linkPath))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.green)
+
+                                if res.candidates.isEmpty {
+                                    Text(l10n.t("未在该文件夹及其子目录找到有效 .exe 文件。", "No valid PE .exe files found in folder or subfolders."))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    ForEach(res.candidates) { cand in
+                                        let isSel = selectedCandidateID == cand.id
+                                        Button {
+                                            selectedCandidateID = cand.id
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: isSel ? "largecircle.fill.circle" : "circle")
+                                                    .foregroundStyle(isSel ? Color.accentColor : .secondary)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    HStack(spacing: 6) {
+                                                        Text(cand.relativePath)
+                                                            .font(.callout.monospaced())
+                                                            .foregroundStyle(.primary)
+                                                        if cand.id == res.recommended?.id {
+                                                            BadgeChip(text: l10n.t("推荐", "Recommended"), tint: .green)
+                                                        }
+                                                    }
+                                                    Text("\(cand.windowsPath ?? cand.path) · \(formatByteCount(cand.size)) · score \(cand.score)")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                                Spacer()
+                                            }
+                                            .padding(6)
+                                            .background(RoundedRectangle(cornerRadius: 6).fill(isSel ? Color.accentColor.opacity(0.12) : Color.clear))
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(6)
+                    }
+                }
+                .padding(16)
+            }
+
+            Divider()
+            HStack {
+                Spacer()
+                Button(l10n.t("确认导入应用库", "Add to Library")) {
+                    Task { await commitImport() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedCandidate == nil)
+            }
+            .padding(14)
+            .background(Color(nsColor: .controlBackgroundColor))
+        }
+        .frame(width: 660, height: 590)
+        .onAppear {
+            if let initialFolder {
+                folderPath = initialFolder.path
+                appTitle = initialFolder.lastPathComponent
+            }
+            if selectedBottle.isEmpty { selectedBottle = service.bottlesResponse?.bottles.first?.bottle ?? "" }
+            if wineRoot.isEmpty { wineRoot = service.detectedWineEngines.first?.wineRoot ?? "" }
+            if let firstPrefix = service.prefixes.first {
+                selectedPrefixPath = firstPrefix.path
+                createNewPrefix = false
+            } else {
+                createNewPrefix = true
+            }
+            if initialFolder != nil && !service.prefixes.isEmpty {
+                Task { await performLinkAndScan() }
+            }
+        }
+    }
+
+    private var canLink: Bool {
+        guard !folderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if mode == .crossoverBottle { return !selectedBottle.isEmpty }
+        return !effectivePrefixPath.isEmpty
+    }
+
+    private var effectivePrefixPath: String {
+        if createNewPrefix {
+            let safe = (newPrefixName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "DefaultApps" : newPrefixName)
+                .replacingOccurrences(of: "/", with: "_")
+            return service.defaultPrefixesRoot.appendingPathComponent(safe).path
+        }
+        return selectedPrefixPath
+    }
+
+    private var selectedCandidate: ScannedExecutable? {
+        scanResult?.candidates.first(where: { $0.id == selectedCandidateID })
+    }
+
+    private func performLinkAndScan() async {
+        isScanning = true
+        var prefixTarget = effectivePrefixPath
+        if mode == .customWine && createNewPrefix && !FileManager.default.fileExists(atPath: prefixTarget + "/system.reg") {
+            if let created = await service.createPrefix(name: newPrefixName, wineRoot: wineRoot, cjkFonts: true, dpi: 96, preset: "none", noWinetricks: true) {
+                prefixTarget = created.path
+                selectedPrefixPath = created.path
+                createNewPrefix = false
+            }
+        }
+        let res = await service.linkGreenFolder(
+            prefixPath: mode == .customWine ? prefixTarget : nil,
+            crossoverBottle: mode == .crossoverBottle ? selectedBottle : nil,
+            sourceURL: URL(fileURLWithPath: folderPath),
+            customName: appTitle
+        )
+        scanResult = res
+        if let rec = res?.recommended {
+            selectedCandidateID = rec.id
+        } else if let first = res?.candidates.first {
+            selectedCandidateID = first.id
+        }
+        isScanning = false
+    }
+
+    private func commitImport() async {
+        guard let cand = selectedCandidate else { return }
+        let itemID = UUID()
+        let iconOut = store.iconDestinationPath(for: itemID)
+        let gotIcon = await service.extractIcon(exeHostPath: cand.path, outPngPath: iconOut)
+        let title = appTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? URL(fileURLWithPath: cand.name).deletingPathExtension().lastPathComponent
+            : appTitle
+        let item = LibraryItem(
+            id: itemID,
+            title: title,
+            category: category,
+            exePath: cand.windowsPath ?? cand.path,
+            workingDir: cand.windowsWorkdir ?? URL(fileURLWithPath: cand.path).deletingLastPathComponent().path,
+            iconPath: gotIcon ? iconOut : "",
+            runnerMode: mode,
+            selectedBottle: selectedBottle,
+            wineRoot: wineRoot,
+            winePrefix: mode == .customWine ? effectivePrefixPath : "",
+            graphicsBackend: backend,
+            useChineseLocale: useChineseLocale,
+            linkedSourceFolder: folderPath
+        )
+        store.add(item)
+        dismiss()
+    }
+}
+
+struct EditLibraryItemSheet: View {
+    @ObservedObject var service: BackendService
+    @ObservedObject var store: LibraryStore
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draft: LibraryItem
+    @State private var newEnvKey: String = ""
+    @State private var newEnvVal: String = ""
+
+    init(service: BackendService, store: LibraryStore, item: LibraryItem) {
+        self.service = service
+        self.store = store
+        _draft = State(initialValue: item)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label(l10n.t("编辑程序配置：\(draft.title)", "Configure: \(draft.title)"), systemImage: "slider.horizontal.3")
+                    .font(.headline)
+                Spacer()
+                Button(l10n.t("取消", "Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(14)
+            .background(Color(nsColor: .controlBackgroundColor))
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    GroupBox(l10n.t("基本信息", "General")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text(l10n.t("名称：", "Title:")).font(.caption).frame(width: 84, alignment: .leading)
+                                TextField("", text: $draft.title).textFieldStyle(.roundedBorder)
+                            }
+                            HStack(spacing: 8) {
+                                Text(l10n.t("分类：", "Category:")).font(.caption).frame(width: 84, alignment: .leading)
+                                Picker("", selection: $draft.category) {
+                                    ForEach(AppCategory.allCases) { c in Text(c.title(l10n)).tag(c) }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(width: 220)
+                            }
+                            HStack(spacing: 8) {
+                                Text(l10n.t("可执行文件：", "Executable:")).font(.caption).frame(width: 84, alignment: .leading)
+                                TextField("", text: $draft.exePath).textFieldStyle(.roundedBorder).font(.caption.monospaced())
+                            }
+                            HStack(spacing: 8) {
+                                Text(l10n.t("工作目录：", "Work Dir:")).font(.caption).frame(width: 84, alignment: .leading)
+                                TextField("", text: $draft.workingDir).textFieldStyle(.roundedBorder).font(.caption.monospaced())
+                            }
+                            HStack(spacing: 8) {
+                                Text(l10n.t("启动参数：", "Arguments:")).font(.caption).frame(width: 84, alignment: .leading)
+                                TextField("", text: $draft.arguments).textFieldStyle(.roundedBorder).font(.caption.monospaced())
+                            }
+                            HStack(spacing: 8) {
+                                Text(l10n.t("图标：", "Icon:")).font(.caption).frame(width: 84, alignment: .leading)
+                                Button(l10n.t("从 .exe 提取", "Extract from .exe")) {
+                                    Task {
+                                        if let host = service.resolveHostPath(forPath: draft.exePath, item: draft) {
+                                            let dst = store.iconDestinationPath(for: draft.id)
+                                            if await service.extractIcon(exeHostPath: host, outPngPath: dst) {
+                                                draft.iconPath = dst
+                                            }
+                                        }
+                                    }
+                                }
+                                .controlSize(.small)
+                                Button(l10n.t("选择图片…", "Choose Image…")) {
+                                    let p = NSOpenPanel()
+                                    p.allowedContentTypes = [.png, .icns, .jpeg]
+                                    if p.runModal() == .OK, let u = p.url { draft.iconPath = u.path }
+                                }
+                                .controlSize(.small)
+                                if !draft.iconPath.isEmpty {
+                                    Button(l10n.t("清除图标", "Clear")) { draft.iconPath = "" }.controlSize(.small)
+                                }
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox(l10n.t("运行器与图形后端", "Runner & Graphics Backend")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Picker("", selection: $draft.runnerMode) {
+                                ForEach(LaunchTargetMode.allCases) { m in Text(m.title(l10n)).tag(m) }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+
+                            if draft.runnerMode == .crossoverBottle {
+                                Picker(l10n.t("容器：", "Bottle:"), selection: $draft.selectedBottle) {
+                                    ForEach(service.bottlesResponse?.bottles ?? []) { b in Text(b.bottle).tag(b.bottle) }
+                                }
+                            } else {
+                                Picker(l10n.t("Wine 引擎：", "Engine:"), selection: $draft.wineRoot) {
+                                    ForEach(service.detectedWineEngines) { e in Text("\(e.name) (v\(e.version))").tag(e.wineRoot) }
+                                }
+                                Picker(l10n.t("Wine 容器：", "Prefix:"), selection: $draft.winePrefix) {
+                                    ForEach(service.prefixes) { p in Text(p.name).tag(p.path) }
+                                    if !draft.winePrefix.isEmpty && !service.prefixes.contains(where: { $0.path == draft.winePrefix }) {
+                                        Text(draft.winePrefix).tag(draft.winePrefix)
+                                    }
+                                }
+                            }
+
+                            Picker(l10n.t("图形渲染：", "Backend:"), selection: $draft.graphicsBackend) {
+                                ForEach(GraphicsBackend.allCases) { b in Text(b.title(l10n)).tag(b) }
+                            }
+                            .pickerStyle(.segmented)
+
+                            Toggle(l10n.t("启用中文区域设置 (LC_ALL=zh_CN.UTF-8)", "Chinese Locale (LC_ALL=zh_CN.UTF-8)"), isOn: $draft.useChineseLocale)
+                                .font(.caption)
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox(l10n.t("环境变量", "Environment Variables")) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(draft.customEnv.keys.sorted(), id: \.self) { key in
+                                HStack {
+                                    Text("\(key)=\(draft.customEnv[key] ?? "")")
+                                        .font(.caption.monospaced())
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        draft.customEnv.removeValue(forKey: key)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            HStack(spacing: 6) {
+                                TextField("KEY", text: $newEnvKey).textFieldStyle(.roundedBorder).frame(width: 150)
+                                TextField("VALUE", text: $newEnvVal).textFieldStyle(.roundedBorder)
+                                Button(l10n.t("添加", "Add")) {
+                                    let k = newEnvKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !k.isEmpty else { return }
+                                    draft.customEnv[k] = newEnvVal
+                                    newEnvKey = ""
+                                    newEnvVal = ""
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    GroupBox(l10n.t("D3DMetal-x86 运行选项", "D3DMetal-x86 Options")) {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                            Toggle("Metal HUD", isOn: $draft.options.hud)
+                            Toggle("Extended HUD", isOn: $draft.options.extendedHud)
+                            Toggle("MetalFX Compat", isOn: $draft.options.metalfx)
+                            Toggle("Spatial Upscale", isOn: $draft.options.metalfxSpatial)
+                            Toggle("DXR Raytracing", isOn: $draft.options.dxrEnabled)
+                            Toggle("WINEMSYNC=1", isOn: $draft.options.msync)
+                            Toggle("WINEESYNC=1", isOn: $draft.options.esync)
+                            Toggle("AMD GPU Errors", isOn: $draft.options.gpuErrors)
+                            Toggle("MTL_DEBUG_LAYER", isOn: $draft.options.debugMetal)
+                            Toggle(l10n.t("禁用着色器磁盘缓存", "Disable Shader Cache"), isOn: $draft.noCache)
+                            Toggle(l10n.t("性能剖析 Profile", "Mullion Profile"), isOn: $draft.profile)
+                        }
+                        .font(.caption)
+                        .padding(6)
+                    }
+                }
+                .padding(16)
+            }
+
+            Divider()
+            HStack {
+                Button(l10n.t("删除条目", "Delete"), role: .destructive) {
+                    store.delete(id: draft.id)
+                    dismiss()
+                }
+                Spacer()
+                Button(l10n.t("保存", "Save")) {
+                    store.update(draft)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(14)
+            .background(Color(nsColor: .controlBackgroundColor))
+        }
+        .frame(width: 640, height: 610)
+    }
+}
+
+struct BatchScanSheet: View {
+    @ObservedObject var service: BackendService
+    @ObservedObject var store: LibraryStore
+    @EnvironmentObject var l10n: L10n
+    @Environment(\.dismiss) private var dismiss
+
+    enum ScanSource: Int {
+        case steamCommonFolder = 0
+        case prefixShortcuts = 1
+    }
+
+    struct FolderHit: Identifiable {
+        let id = UUID()
+        let folderURL: URL
+        let exe: ScannedExecutable
+    }
+
+    @State private var tab: ScanSource = .steamCommonFolder
+    @State private var rootFolder: String = ""
+    @State private var selectedPrefixPath: String = ""
+    @State private var wineRoot: String = ""
+    @State private var folderHits: [FolderHit] = []
+    @State private var shortcuts: [DiscoveredShortcut] = []
+    @State private var selectedIDs: Set<String> = []
+    @State private var isScanning: Bool = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label(l10n.t("批量扫描导入 (Steam 库 / 容器快捷方式)", "Batch Scan & Import"), systemImage: "magnifyingglass.circle")
+                    .font(.headline)
+                Spacer()
+                Button(l10n.t("关闭", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(14)
+            .background(Color(nsColor: .controlBackgroundColor))
+            Divider()
+
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("", selection: $tab) {
+                    Text(l10n.t("扫描游戏/软件库根目录 (如 steamapps/common)", "Scan Library Folder (e.g. steamapps/common)")).tag(ScanSource.steamCommonFolder)
+                    Text(l10n.t("扫描已有容器菜单快捷方式 (.lnk)", "Scan Prefix Start Menu Shortcuts (.lnk)")).tag(ScanSource.prefixShortcuts)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+
+                HStack(spacing: 8) {
+                    Picker(l10n.t("关联容器：", "Target Prefix:"), selection: $selectedPrefixPath) {
+                        ForEach(service.prefixes) { p in Text(p.name).tag(p.path) }
+                    }
+                    Picker(l10n.t("引擎：", "Engine:"), selection: $wineRoot) {
+                        ForEach(service.detectedWineEngines) { e in Text(e.name).tag(e.wineRoot) }
+                    }
+                }
+
+                if tab == .steamCommonFolder {
+                    HStack(spacing: 8) {
+                        TextField("/path/to/steamapps/common", text: $rootFolder).textFieldStyle(.roundedBorder).font(.caption.monospaced())
+                        Button(l10n.t("选择…", "Browse…")) {
+                            let p = NSOpenPanel()
+                            p.canChooseDirectories = true
+                            p.canChooseFiles = false
+                            if p.runModal() == .OK, let u = p.url { rootFolder = u.path }
+                        }
+                        .controlSize(.small)
+                        Button(l10n.t("扫描子目录", "Scan")) { Task { await scanCommonFolders() } }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(rootFolder.isEmpty || isScanning)
+                    }
+                } else {
+                    Button(l10n.t("扫描容器快捷方式", "Scan Shortcuts")) { Task { await scanExistingShortcuts() } }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(selectedPrefixPath.isEmpty || isScanning)
+                }
+
+                if isScanning { ProgressView(l10n.t("正在扫描…", "Scanning…")) }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if tab == .steamCommonFolder {
+                            ForEach(folderHits) { hit in
+                                let key = hit.folderURL.path
+                                Toggle(isOn: Binding(
+                                    get: { selectedIDs.contains(key) },
+                                    set: { if $0 { selectedIDs.insert(key) } else { selectedIDs.remove(key) } }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(hit.folderURL.lastPathComponent).font(.subheadline.weight(.medium))
+                                        Text(hit.exe.relativePath).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        } else {
+                            ForEach(shortcuts) { sc in
+                                Toggle(isOn: Binding(
+                                    get: { selectedIDs.contains(sc.id) },
+                                    set: { if $0 { selectedIDs.insert(sc.id) } else { selectedIDs.remove(sc.id) } }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(sc.title).font(.subheadline.weight(.medium))
+                                        Text(sc.targetWinPath).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(16)
+
+            Divider()
+            HStack {
+                Spacer()
+                Button(l10n.t("批量导入选中项", "Import Selected")) {
+                    Task { await commitBatchImport() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedIDs.isEmpty || selectedPrefixPath.isEmpty)
+            }
+            .padding(14)
+            .background(Color(nsColor: .controlBackgroundColor))
+        }
+        .frame(width: 640, height: 520)
+        .onAppear {
+            if selectedPrefixPath.isEmpty { selectedPrefixPath = service.prefixes.first?.path ?? "" }
+            if wineRoot.isEmpty { wineRoot = service.detectedWineEngines.first?.wineRoot ?? "" }
+        }
+    }
+
+    private func scanCommonFolders() async {
+        isScanning = true
+        folderHits = []
+        selectedIDs = []
+        let base = URL(fileURLWithPath: rootFolder)
+        let children = (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        var hits: [FolderHit] = []
+        for dir in children {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            if let res = await service.scanFolderExecutables(folderURL: dir, prefixPath: nil), let rec = res.recommended {
+                hits.append(FolderHit(folderURL: dir, exe: rec))
+                selectedIDs.insert(dir.path)
+            }
+        }
+        folderHits = hits
+        isScanning = false
+    }
+
+    private func scanExistingShortcuts() async {
+        isScanning = true
+        shortcuts = await service.scanShortcuts(prefixPath: selectedPrefixPath, crossoverBottle: nil)
+        selectedIDs = Set(shortcuts.map(\.id))
+        isScanning = false
+    }
+
+    private func commitBatchImport() async {
+        if tab == .steamCommonFolder {
+            for hit in folderHits where selectedIDs.contains(hit.folderURL.path) {
+                guard let linked = await service.linkGreenFolder(prefixPath: selectedPrefixPath, crossoverBottle: nil, sourceURL: hit.folderURL),
+                      let rec = linked.recommended else { continue }
+                let id = UUID()
+                let iconOut = store.iconDestinationPath(for: id)
+                let okIcon = await service.extractIcon(exeHostPath: rec.path, outPngPath: iconOut)
+                store.add(LibraryItem(
+                    id: id,
+                    title: hit.folderURL.lastPathComponent,
+                    category: .game,
+                    exePath: rec.windowsPath ?? rec.path,
+                    workingDir: rec.windowsWorkdir ?? "",
+                    iconPath: okIcon ? iconOut : "",
+                    runnerMode: .customWine,
+                    wineRoot: wineRoot,
+                    winePrefix: selectedPrefixPath,
+                    graphicsBackend: .d3dmetal,
+                    linkedSourceFolder: hit.folderURL.path
+                ))
+            }
+        } else {
+            for sc in shortcuts where selectedIDs.contains(sc.id) {
+                let id = UUID()
+                var iconPath = ""
+                if let hostExe = sc.targetHostPath, !hostExe.isEmpty {
+                    let dst = store.iconDestinationPath(for: id)
+                    if await service.extractIcon(exeHostPath: hostExe, outPngPath: dst) { iconPath = dst }
+                }
+                store.add(LibraryItem(
+                    id: id,
+                    title: sc.title,
+                    category: .app,
+                    exePath: sc.targetWinPath,
+                    workingDir: sc.workingDir,
+                    arguments: sc.arguments,
+                    iconPath: iconPath,
+                    runnerMode: .customWine,
+                    wineRoot: wineRoot,
+                    winePrefix: selectedPrefixPath,
+                    graphicsBackend: .wineNative
+                ))
+            }
+        }
+        dismiss()
+    }
+}

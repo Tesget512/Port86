@@ -127,3 +127,18 @@ struct StatusPill: View {
         .background(Capsule().fill((ok ? Color.green : Color.orange).opacity(0.15)))
     }
 }
+
+struct BadgeChip: View {
+    let text: String
+    let tint: Color
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(tint.opacity(0.16)))
+            .foregroundStyle(tint)
+    }
+}

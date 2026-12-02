@@ -1,8 +1,8 @@
 import Foundation
 
 enum PatcherTab: String, CaseIterable, Identifiable {
-    case bottles = "Bottles & Patcher"
-    case launcher = "Game Launcher"
+    case library = "Library"
+    case engines = "Engines & Prefixes"
     case cache = "Shader Cache"
     case doctor = "Hardware Doctor"
 
@@ -10,8 +10,8 @@ enum PatcherTab: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .bottles: return "wand.and.stars"
-        case .launcher: return "play.rectangle.fill"
+        case .library: return "square.grid.2x2.fill"
+        case .engines: return "shippingbox.fill"
         case .cache: return "internaldrive.fill"
         case .doctor: return "stethoscope"
         }
@@ -20,10 +20,57 @@ enum PatcherTab: String, CaseIterable, Identifiable {
     @MainActor
     func title(_ l10n: L10n) -> String {
         switch self {
-        case .bottles: return l10n.t("容器与补丁", "Bottles & Patcher")
-        case .launcher: return l10n.t("程序启动器", "Game Launcher")
+        case .library: return l10n.t("应用与游戏库", "Library")
+        case .engines: return l10n.t("引擎与容器", "Engines & Prefixes")
         case .cache: return l10n.t("着色器缓存", "Shader Cache")
         case .doctor: return l10n.t("硬件诊断", "Hardware Doctor")
+        }
+    }
+}
+
+enum AppCategory: String, Codable, CaseIterable, Identifiable {
+    case app
+    case game
+
+    var id: String { rawValue }
+
+    @MainActor
+    func title(_ l10n: L10n) -> String {
+        switch self {
+        case .app: return l10n.t("日常软件", "App")
+        case .game: return l10n.t("游戏", "Game")
+        }
+    }
+}
+
+enum LibraryFilter: String, CaseIterable, Identifiable {
+    case all
+    case app
+    case game
+
+    var id: String { rawValue }
+
+    @MainActor
+    func title(_ l10n: L10n) -> String {
+        switch self {
+        case .all: return l10n.t("全部", "All")
+        case .app: return l10n.t("日常软件", "Apps")
+        case .game: return l10n.t("游戏", "Games")
+        }
+    }
+}
+
+enum GraphicsBackend: String, Codable, CaseIterable, Identifiable {
+    case d3dmetal
+    case wineNative = "wine"
+
+    var id: String { rawValue }
+
+    @MainActor
+    func title(_ l10n: L10n) -> String {
+        switch self {
+        case .d3dmetal: return "D3DMetal-x86"
+        case .wineNative: return l10n.t("Wine 原生渲染", "Wine Native")
         }
     }
 }
@@ -427,7 +474,7 @@ struct CacheStatusResponse: Codable {
     }
 }
 
-enum LaunchTargetMode: String, CaseIterable, Identifiable {
+enum LaunchTargetMode: String, Codable, CaseIterable, Identifiable {
     case crossoverBottle = "CrossOver Bottle"
     case customWine = "Custom Wine + Prefix"
     var id: String { rawValue }
@@ -436,21 +483,292 @@ enum LaunchTargetMode: String, CaseIterable, Identifiable {
     func title(_ l10n: L10n) -> String {
         switch self {
         case .crossoverBottle: return l10n.t("CrossOver 容器 (隔离覆盖)", "CrossOver Bottle (Overlay)")
-        case .customWine: return l10n.t("独立 Wine (Gcenx / 自定义)", "Standalone Wine (Gcenx / Custom)")
+        case .customWine: return l10n.t("独立 Wine + 容器", "Standalone Wine + Prefix")
         }
     }
 }
 
-struct LauncherConfig: Equatable {
-    var mode: LaunchTargetMode = .crossoverBottle
+struct LibraryItem: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var title: String
+    var category: AppCategory = .game
+    var exePath: String
+    var workingDir: String = ""
+    var arguments: String = ""
+    var iconPath: String = ""
+    var runnerMode: LaunchTargetMode = .customWine
     var selectedBottle: String = ""
     var wineRoot: String = ""
     var winePrefix: String = ""
-    var exePath: String = ""
-    var argumentsText: String = ""
+    var graphicsBackend: GraphicsBackend = .d3dmetal
+    var useChineseLocale: Bool = true
+    var customEnv: [String: String] = [:]
     var options: BottleOptions = BottleOptions()
     var noCache: Bool = false
     var profile: Bool = false
+    var linkedSourceFolder: String? = nil
+    var createdAt: Date = Date()
+    var lastLaunchedAt: Date? = nil
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        category: AppCategory = .game,
+        exePath: String,
+        workingDir: String = "",
+        arguments: String = "",
+        iconPath: String = "",
+        runnerMode: LaunchTargetMode = .customWine,
+        selectedBottle: String = "",
+        wineRoot: String = "",
+        winePrefix: String = "",
+        graphicsBackend: GraphicsBackend = .d3dmetal,
+        useChineseLocale: Bool = true,
+        customEnv: [String: String] = [:],
+        options: BottleOptions = BottleOptions(),
+        noCache: Bool = false,
+        profile: Bool = false,
+        linkedSourceFolder: String? = nil,
+        createdAt: Date = Date(),
+        lastLaunchedAt: Date? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.category = category
+        self.exePath = exePath
+        self.workingDir = workingDir
+        self.arguments = arguments
+        self.iconPath = iconPath
+        self.runnerMode = runnerMode
+        self.selectedBottle = selectedBottle
+        self.wineRoot = wineRoot
+        self.winePrefix = winePrefix
+        self.graphicsBackend = graphicsBackend
+        self.useChineseLocale = useChineseLocale
+        self.customEnv = customEnv
+        self.options = options
+        self.noCache = noCache
+        self.profile = profile
+        self.linkedSourceFolder = linkedSourceFolder
+        self.createdAt = createdAt
+        self.lastLaunchedAt = lastLaunchedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decode(String.self, forKey: .title)
+        category = try c.decodeIfPresent(AppCategory.self, forKey: .category) ?? .game
+        exePath = try c.decode(String.self, forKey: .exePath)
+        workingDir = try c.decodeIfPresent(String.self, forKey: .workingDir) ?? ""
+        arguments = try c.decodeIfPresent(String.self, forKey: .arguments) ?? ""
+        iconPath = try c.decodeIfPresent(String.self, forKey: .iconPath) ?? ""
+        runnerMode = try c.decodeIfPresent(LaunchTargetMode.self, forKey: .runnerMode) ?? .customWine
+        selectedBottle = try c.decodeIfPresent(String.self, forKey: .selectedBottle) ?? ""
+        wineRoot = try c.decodeIfPresent(String.self, forKey: .wineRoot) ?? ""
+        winePrefix = try c.decodeIfPresent(String.self, forKey: .winePrefix) ?? ""
+        graphicsBackend = try c.decodeIfPresent(GraphicsBackend.self, forKey: .graphicsBackend) ?? .d3dmetal
+        useChineseLocale = try c.decodeIfPresent(Bool.self, forKey: .useChineseLocale) ?? true
+        customEnv = try c.decodeIfPresent([String: String].self, forKey: .customEnv) ?? [:]
+        options = try c.decodeIfPresent(BottleOptions.self, forKey: .options) ?? BottleOptions()
+        noCache = try c.decodeIfPresent(Bool.self, forKey: .noCache) ?? false
+        profile = try c.decodeIfPresent(Bool.self, forKey: .profile) ?? false
+        linkedSourceFolder = try c.decodeIfPresent(String.self, forKey: .linkedSourceFolder)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        lastLaunchedAt = try c.decodeIfPresent(Date.self, forKey: .lastLaunchedAt)
+    }
+}
+
+struct PrefixSummary: Codable, Identifiable, Equatable {
+    let name: String
+    let path: String
+    let exists: Bool
+    let initialized: Bool
+    let cjkFontsPresent: Bool
+    let cjkFontsFiles: [String]
+    let dpi: Int
+    let wineRoot: String?
+    let winetricksApplied: [String]
+    let presetsApplied: [String]
+
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case path
+        case exists
+        case initialized
+        case cjkFontsPresent = "cjk_fonts_present"
+        case cjkFontsFiles = "cjk_fonts_files"
+        case dpi
+        case wineRoot = "wine_root"
+        case winetricksApplied = "winetricks_applied"
+        case presetsApplied = "presets_applied"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        path = try c.decode(String.self, forKey: .path)
+        exists = try c.decodeIfPresent(Bool.self, forKey: .exists) ?? false
+        initialized = try c.decodeIfPresent(Bool.self, forKey: .initialized) ?? false
+        cjkFontsPresent = try c.decodeIfPresent(Bool.self, forKey: .cjkFontsPresent) ?? false
+        cjkFontsFiles = try c.decodeIfPresent([String].self, forKey: .cjkFontsFiles) ?? []
+        dpi = try c.decodeIfPresent(Int.self, forKey: .dpi) ?? 96
+        wineRoot = try c.decodeIfPresent(String.self, forKey: .wineRoot)
+        winetricksApplied = try c.decodeIfPresent([String].self, forKey: .winetricksApplied) ?? []
+        presetsApplied = try c.decodeIfPresent([String].self, forKey: .presetsApplied) ?? []
+    }
+}
+
+struct PrefixListResponse: Codable {
+    let prefixesDir: String
+    let prefixes: [PrefixSummary]
+
+    enum CodingKeys: String, CodingKey {
+        case prefixesDir = "prefixes_dir"
+        case prefixes
+    }
+}
+
+struct ScannedExecutable: Codable, Identifiable, Equatable, Hashable {
+    let name: String
+    let path: String
+    let relativePath: String
+    let depth: Int
+    let size: UInt64
+    let score: Int
+    let reasons: [String]
+    let windowsPath: String?
+    let windowsWorkdir: String?
+
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case path
+        case relativePath = "relative_path"
+        case depth
+        case size
+        case score
+        case reasons
+        case windowsPath = "windows_path"
+        case windowsWorkdir = "windows_workdir"
+    }
+}
+
+struct ScanExeResponse: Codable {
+    let ok: Bool
+    let folder: String
+    let candidates: [ScannedExecutable]
+    let recommended: ScannedExecutable?
+    let autoSelect: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case folder
+        case candidates
+        case recommended
+        case autoSelect = "auto_select"
+    }
+}
+
+struct LinkFolderResponse: Codable {
+    let ok: Bool
+    let sourcePath: String
+    let linkPath: String
+    let windowsDir: String?
+    let candidates: [ScannedExecutable]
+    let recommended: ScannedExecutable?
+    let autoSelect: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case sourcePath = "source_path"
+        case linkPath = "link_path"
+        case windowsDir = "windows_dir"
+        case candidates
+        case recommended
+        case autoSelect = "auto_select"
+    }
+}
+
+struct DiscoveredShortcut: Codable, Identifiable, Equatable {
+    let lnkPath: String
+    let title: String
+    let name: String
+    let targetWinPath: String
+    let targetHostPath: String?
+    let workingDir: String
+    let arguments: String
+    let iconLocation: String
+
+    var id: String { "\(lnkPath)|\(targetWinPath)|\(arguments)" }
+
+    enum CodingKeys: String, CodingKey {
+        case lnkPath = "lnk_path"
+        case title
+        case name
+        case targetWinPath = "target_win_path"
+        case targetHostPath = "target_host_path"
+        case workingDir = "working_dir"
+        case arguments
+        case iconLocation = "icon_location"
+    }
+}
+
+struct ScanShortcutsResponse: Codable {
+    let ok: Bool
+    let root: String
+    let shortcuts: [DiscoveredShortcut]
+}
+
+struct InstallAppResponse: Codable {
+    let ok: Bool
+    let installerExitCode: Int
+    let root: String
+    let newLnkCount: Int
+    let discoveredApps: [DiscoveredShortcut]
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case installerExitCode = "installer_exit_code"
+        case root
+        case newLnkCount = "new_lnk_count"
+        case discoveredApps = "discovered_apps"
+    }
+}
+
+struct GcenxReleaseAsset: Codable, Identifiable, Equatable {
+    let name: String
+    let browserDownloadUrl: String
+    let size: UInt64
+
+    var id: String { browserDownloadUrl }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case browserDownloadUrl = "browser_download_url"
+        case size
+    }
+}
+
+struct GcenxRelease: Codable, Identifiable, Equatable {
+    let tagName: String
+    let name: String
+    let prerelease: Bool
+    let publishedAt: String?
+    let assets: [GcenxReleaseAsset]
+
+    var id: String { tagName }
+
+    enum CodingKeys: String, CodingKey {
+        case tagName = "tag_name"
+        case name
+        case prerelease
+        case publishedAt = "published_at"
+        case assets
+    }
 }
 
 func formatByteCount(_ bytes: UInt64) -> String {
