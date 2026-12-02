@@ -740,6 +740,7 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
     let cjkFontsFiles: [String]
     let fontMode: String
     let fontSmooth: String
+    let retinaMode: Bool
     let customFonts: [String]
     let dpi: Int
     let wineRoot: String?
@@ -759,6 +760,7 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
         case cjkFontsFiles = "cjk_fonts_files"
         case fontMode = "font_mode"
         case fontSmooth = "font_smooth"
+        case retinaMode = "retina_mode"
         case customFonts = "custom_fonts"
         case dpi
         case wineRoot = "wine_root"
@@ -776,6 +778,7 @@ struct PrefixSummary: Codable, Identifiable, Equatable {
         cjkFontsFiles = try c.decodeIfPresent([String].self, forKey: .cjkFontsFiles) ?? []
         fontMode = try c.decodeIfPresent(String.self, forKey: .fontMode) ?? "noto"
         fontSmooth = try c.decodeIfPresent(String.self, forKey: .fontSmooth) ?? "rgb"
+        retinaMode = try c.decodeIfPresent(Bool.self, forKey: .retinaMode) ?? false
         customFonts = try c.decodeIfPresent([String].self, forKey: .customFonts) ?? []
         dpi = try c.decodeIfPresent(Int.self, forKey: .dpi) ?? 96
         wineRoot = try c.decodeIfPresent(String.self, forKey: .wineRoot)

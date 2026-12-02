@@ -96,8 +96,13 @@ struct InstallExecutableSheet: View {
             Label(l10n.t("安装或接入 Windows 程序 (.exe / .msi)", "Install or Add Windows Program (.exe / .msi)"), systemImage: "plus.app.fill")
                 .font(.headline)
             Spacer()
-            Button(l10n.t("关闭", "Close")) { dismiss() }
-                .keyboardShortcut(.cancelAction)
+            Button(l10n.t("关闭", "Close")) {
+                if service.isInstallingApp {
+                    Task { await service.cancelActiveInstaller(killPrefix: false) }
+                }
+                dismiss()
+            }
+            .keyboardShortcut(.cancelAction)
         }
         .padding(14)
         .background(Color(nsColor: .controlBackgroundColor))
@@ -303,37 +308,101 @@ struct InstallExecutableSheet: View {
     }
 
     private var footer: some View {
-        HStack {
-            if service.isInstallingApp || service.isBusy {
-                ProgressView().controlSize(.small)
-                Text(service.prefixTaskStatus.isEmpty ? l10n.t("正在初始化容器与运行安装器…", "Preparing container & running installer…") : service.prefixTaskStatus)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            if let resp = installResponse, !resp.discoveredApps.isEmpty {
-                Button(l10n.t("将选中项收入应用库", "Add Selected to Library")) {
-                    Task { await commitDiscovered(resp) }
+        VStack(alignment: .leading, spacing: 8) {
+            if service.isInstallingApp {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(service.prefixTaskStatus.isEmpty
+                         ? l10n.t("安装器运行中；若主界面已开启或子进程卡在运行库，可随时使用下方控制：", "Installer running; use controls below if done or stuck on a redistributable:")
+                         : service.prefixTaskStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(selectedShortcutIDs.isEmpty)
-            } else if directMode {
-                Button(l10n.t("直接加入应用库", "Add Directly to Library")) {
-                    Task { await addDirectExecutable() }
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await completeAndScanNow() }
+                    } label: {
+                        Label(l10n.t("安装已完成，立即扫描入库", "Finished — Scan Now"), systemImage: "magnifyingglass.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button {
+                        Task {
+                            _ = await service.killStuckRedistributables(
+                                prefixPath: mode == .customWine ? effectivePrefixPath : nil,
+                                wineRoot: wineRoot,
+                                crossoverBottle: mode == .crossoverBottle ? selectedBottle : nil
+                            )
+                        }
+                    } label: {
+                        Label(l10n.t("结束卡死的运行库子进程", "Kill Stuck Redistributables"), systemImage: "bolt.slash")
+                    }
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        Task {
+                            await service.cancelActiveInstaller(
+                                killPrefix: true,
+                                prefixPath: mode == .customWine ? effectivePrefixPath : nil,
+                                wineRoot: wineRoot,
+                                crossoverBottle: mode == .crossoverBottle ? selectedBottle : nil
+                            )
+                        }
+                    } label: {
+                        Label(l10n.t("强制停止整个安装 (wineserver -k)", "Force Stop Install"), systemImage: "stop.circle.fill")
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canExecute || service.isBusy)
+                .controlSize(.small)
             } else {
-                Button(l10n.t("运行安装程序并自动扫描", "Run Installer & Capture Shortcuts")) {
-                    Task { await runInstallerFlow() }
+                HStack {
+                    if service.isBusy {
+                        ProgressView().controlSize(.small)
+                        if !service.prefixTaskStatus.isEmpty {
+                            Text(service.prefixTaskStatus)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    if let resp = installResponse, !resp.discoveredApps.isEmpty {
+                        Button(l10n.t("将选中项收入应用库", "Add Selected to Library")) {
+                            Task { await commitDiscovered(resp) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(selectedShortcutIDs.isEmpty)
+                    } else if directMode {
+                        Button(l10n.t("直接加入应用库", "Add Directly to Library")) {
+                            Task { await addDirectExecutable() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canExecute)
+                    } else {
+                        Button(l10n.t("运行安装程序并自动扫描", "Run Installer & Capture Shortcuts")) {
+                            Task { await runInstallerFlow() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canExecute || service.isInstallingApp)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canExecute || service.isInstallingApp || service.isBusy)
             }
         }
         .padding(14)
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private func completeAndScanNow() async {
+        await service.cancelActiveInstaller(killPrefix: false)
+        if let res = await service.scanInstallNow(
+            prefixPath: mode == .customWine ? effectivePrefixPath : nil,
+            crossoverBottle: mode == .crossoverBottle ? selectedBottle : nil
+        ) {
+            installResponse = res
+            selectedShortcutIDs = Set(res.discoveredApps.map(\.id))
+        }
     }
 
     private var effectivePrefixPath: String {

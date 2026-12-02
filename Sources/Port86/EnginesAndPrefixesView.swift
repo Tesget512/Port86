@@ -12,6 +12,8 @@ struct EnginesAndPrefixesView: View {
     @State private var selectedDPI: Int = 96
     @State private var selectedFontSmooth: FontSmoothMode = .rgb
     @State private var showBuiltinFonts: Bool = false
+    @State private var showInstalledFontsDisclosure: Bool = false
+    @State private var fontSearchText: String = ""
     @State private var selectedVerbs: Set<String> = ["vcrun2022", "d3dcompiler_47"]
     @State private var confirmDeletePrefix = false
 
@@ -293,6 +295,28 @@ struct EnginesAndPrefixesView: View {
                                             Task { _ = await service.applyDPI(prefixPath: pref.path, wineRoot: pref.wineRoot, crossoverBottle: nil, dpi: selectedDPI) }
                                         }
                                         .disabled(service.isBusy)
+
+                                        Spacer()
+
+                                        Toggle(
+                                            l10n.t("RetinaMode 高分屏渲染", "RetinaMode HiDPI"),
+                                            isOn: Binding(
+                                                get: { pref.retinaMode },
+                                                set: { enabled in
+                                                    showConsole = true
+                                                    Task {
+                                                        _ = await service.applyRetinaMode(
+                                                            prefixPath: pref.path,
+                                                            wineRoot: pref.wineRoot,
+                                                            crossoverBottle: nil,
+                                                            enabled: enabled
+                                                        )
+                                                    }
+                                                }
+                                            )
+                                        )
+                                        .toggleStyle(.checkbox)
+                                        .disabled(service.isBusy)
                                     }
                                     .controlSize(.small)
 
@@ -394,64 +418,99 @@ struct EnginesAndPrefixesView: View {
 
                                     Divider()
 
-                                    HStack(spacing: 8) {
-                                        Text(l10n.t("容器 Fonts/ 已安装字体：", "Installed Fonts in Fonts/:"))
-                                            .font(.caption.bold())
-                                        Spacer()
-                                        Toggle(l10n.t("显示 Noto CJK 内置字库", "Show Noto CJK Files"), isOn: $showBuiltinFonts)
-                                            .toggleStyle(.checkbox)
-                                            .font(.caption2)
-                                        Button(l10n.t("打开 Fonts 目录", "Open Fonts")) {
-                                            service.revealInFinder(path: pref.path + "/drive_c/windows/Fonts")
-                                        }
-                                    }
-                                    .controlSize(.small)
-
-                                    let visibleFonts = service.selectedPrefixFonts.filter { showBuiltinFonts || $0.custom }
-                                    if visibleFonts.isEmpty {
-                                        Text(l10n.t(
-                                            "暂无单独导入的自定义字体（如需查看 Noto Sans CJK SC 文件可勾选右侧复选框，或从方案 ② 导入 Windows Fonts 目录 / 单个 .ttf/.otf/.ttc）。",
-                                            "No custom fonts imported yet. Toggle 'Show Noto CJK Files' or use Option ② to import Windows Fonts or individual .ttf/.otf/.ttc files."
-                                        ))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    } else {
-                                        VStack(spacing: 4) {
-                                            ForEach(visibleFonts) { font in
+                                    DisclosureGroup(
+                                        isExpanded: $showInstalledFontsDisclosure,
+                                        content: {
+                                            VStack(alignment: .leading, spacing: 8) {
                                                 HStack(spacing: 8) {
-                                                    Image(systemName: font.custom ? "doc.text.fill" : "textformat")
-                                                        .font(.caption)
-                                                        .foregroundStyle(font.custom ? Color.accentColor : Color.secondary)
-                                                    Text(font.filename)
-                                                        .font(.caption.monospaced())
-                                                        .lineLimit(1)
-                                                    if !font.families.isEmpty {
-                                                        Text("(\(font.families.joined(separator: ", ")))")
-                                                            .font(.caption2)
-                                                            .foregroundStyle(.secondary)
-                                                            .lineLimit(1)
-                                                    }
-                                                    Spacer()
-                                                    BadgeChip(
-                                                        text: font.custom ? l10n.t("自定义/Windows", "Custom/Win") : "Noto CJK",
-                                                        tint: font.custom ? .blue : .green
+                                                    TextField(
+                                                        l10n.t("搜索字体文件名或族名…", "Filter by filename or family…"),
+                                                        text: $fontSearchText
                                                     )
-                                                    Button {
-                                                        Task { _ = await service.removeCustomFont(prefixPath: pref.path, filename: font.filename) }
-                                                    } label: {
-                                                        Image(systemName: "trash")
-                                                            .foregroundStyle(.red)
+                                                    .textFieldStyle(.roundedBorder)
+                                                    .frame(maxWidth: 240)
+
+                                                    Toggle(l10n.t("显示 Noto CJK 内置字库", "Show Noto CJK"), isOn: $showBuiltinFonts)
+                                                        .toggleStyle(.checkbox)
+                                                        .font(.caption2)
+
+                                                    Spacer()
+
+                                                    Button(l10n.t("打开 Fonts 目录", "Open Fonts")) {
+                                                        service.revealInFinder(path: pref.path + "/drive_c/windows/Fonts")
                                                     }
-                                                    .buttonStyle(.borderless)
-                                                    .help(l10n.t("从容器 Fonts/ 删除", "Remove from Fonts/"))
-                                                    .disabled(service.isBusy)
                                                 }
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 4)
-                                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
+                                                .controlSize(.small)
+
+                                                let query = fontSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                let visibleFonts = service.selectedPrefixFonts.filter { font in
+                                                    let typeOK = showBuiltinFonts || shouldShowInstalledFont(font, hasQuery: !query.isEmpty)
+                                                    guard typeOK else { return false }
+                                                    if query.isEmpty { return true }
+                                                    if font.filename.localizedCaseInsensitiveContains(query) { return true }
+                                                    return font.families.contains { $0.localizedCaseInsensitiveContains(query) }
+                                                }
+                                                if visibleFonts.isEmpty {
+                                                    Text(l10n.t(
+                                                        "没有匹配的已安装字体。勾选「显示 Noto CJK」可查看内置字体，或从上方方案 ② 导入字体。",
+                                                        "No matching fonts. Toggle 'Show Noto CJK' or import fonts via Option ② above."
+                                                    ))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                                } else {
+                                                    ScrollView {
+                                                        LazyVStack(spacing: 4) {
+                                                            ForEach(visibleFonts) { font in
+                                                                HStack(spacing: 8) {
+                                                                    Image(systemName: font.custom ? "doc.text.fill" : "textformat")
+                                                                        .font(.caption)
+                                                                        .foregroundStyle(font.custom ? Color.accentColor : Color.secondary)
+                                                                    Text(font.filename)
+                                                                        .font(.caption.monospaced())
+                                                                        .lineLimit(1)
+                                                                    if !font.families.isEmpty {
+                                                                        Text("(\(font.families.joined(separator: ", ")))")
+                                                                            .font(.caption2)
+                                                                            .foregroundStyle(.secondary)
+                                                                            .lineLimit(1)
+                                                                    }
+                                                                    Spacer()
+                                                                    BadgeChip(
+                                                                        text: font.custom ? l10n.t("自定义/Windows", "Custom/Win") : "Noto CJK",
+                                                                        tint: font.custom ? .blue : .green
+                                                                    )
+                                                                    Button {
+                                                                        Task { _ = await service.removeCustomFont(prefixPath: pref.path, filename: font.filename) }
+                                                                    } label: {
+                                                                        Image(systemName: "trash")
+                                                                            .foregroundStyle(.red)
+                                                                    }
+                                                                    .buttonStyle(.borderless)
+                                                                    .help(l10n.t("从容器 Fonts/ 删除", "Remove from Fonts/"))
+                                                                    .disabled(service.isBusy)
+                                                                }
+                                                                .padding(.horizontal, 8)
+                                                                .padding(.vertical, 4)
+                                                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
+                                                            }
+                                                        }
+                                                    }
+                                                    .frame(maxHeight: 220)
+                                                }
+                                            }
+                                            .padding(.top, 6)
+                                        },
+                                        label: {
+                                            HStack(spacing: 8) {
+                                                Text(l10n.t(
+                                                    "已安装字体 (共 \(service.selectedPrefixFonts.count) 个，自定义 \(pref.customFonts.count) 个)",
+                                                    "Installed Fonts (\(service.selectedPrefixFonts.count) total, \(pref.customFonts.count) custom)"
+                                                ))
+                                                .font(.caption.bold())
+                                                Spacer()
                                             }
                                         }
-                                    }
+                                    )
                                 }
                                 .padding(6)
                             }
@@ -718,6 +777,10 @@ struct EnginesAndPrefixesView: View {
                 )
             }
         }
+    }
+
+    private func shouldShowInstalledFont(_ font: PrefixFontItem, hasQuery: Bool) -> Bool {
+        hasQuery || font.custom
     }
 
     private func importCustomFontsPrompt(for pref: PrefixSummary) {

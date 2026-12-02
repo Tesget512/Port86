@@ -7,6 +7,45 @@ struct CLIResult: Sendable {
     let stderr: String
 }
 
+private final class StreamCaptureState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outBuf = Data()
+    private var errBuf = Data()
+    private var didResume = false
+
+    func appendOut(_ data: Data) {
+        lock.lock()
+        outBuf.append(data)
+        lock.unlock()
+    }
+
+    func appendErr(_ data: Data) {
+        lock.lock()
+        errBuf.append(data)
+        lock.unlock()
+    }
+
+    func claimResume() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if didResume { return false }
+        didResume = true
+        return true
+    }
+
+    func finish(remOut: Data, remErr: Data) -> (shouldResume: Bool, outStr: String, errStr: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !remOut.isEmpty { outBuf.append(remOut) }
+        if !remErr.isEmpty { errBuf.append(remErr) }
+        let outStr = String(data: outBuf, encoding: .utf8) ?? ""
+        let errStr = String(data: errBuf, encoding: .utf8) ?? ""
+        let shouldResume = !didResume
+        didResume = true
+        return (shouldResume, outStr, errStr)
+    }
+}
+
 private final class EngineDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destinationURL: URL
     private let expectedTotalHint: Int64
@@ -126,6 +165,8 @@ final class BackendService: ObservableObject {
     @Published var pendingIncomingURLs: [URL] = []
 
     private var runningProcess: Process?
+    private var installerProcess: Process?
+    private var installerCancelledByUser: Bool = false
 
     var detectedWineEngines: [WineEngineInfo] {
         if let engines = bottlesResponse?.wineEngines, !engines.isEmpty {
@@ -858,6 +899,36 @@ final class BackendService: ObservableObject {
         return res.exitCode == 0
     }
 
+    func applyRetinaMode(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, enabled: Bool) async -> Bool {
+        isBusy = true
+        lastError = nil
+        prefixTaskStatus = "Setting Wine RetinaMode=\(enabled ? "Y" : "N")..."
+        var args = ["prefix", "retina", "--mode", enabled ? "on" : "off", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+            if let wineRoot, !wineRoot.isEmpty {
+                args += ["--wine", wineRoot]
+            }
+        } else {
+            isBusy = false
+            prefixTaskStatus = ""
+            return false
+        }
+        appendConsole("$ gptk-x86 " + args.joined(separator: " "))
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendConsole(res.stdout) }
+        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        if res.exitCode != 0 {
+            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refreshPrefixes()
+        isBusy = false
+        prefixTaskStatus = ""
+        return res.exitCode == 0
+    }
+
     func runWinetricks(prefixPath: String, wineRoot: String?, preset: String?, verbs: [String], force: Bool = false) async -> Bool {
         isBusy = true
         lastError = nil
@@ -880,7 +951,15 @@ final class BackendService: ObservableObject {
         let res = await runCLIStreaming(arguments: args)
         if !res.stdout.isEmpty { appendConsole(res.stdout) }
         if res.exitCode != 0 {
-            lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = res.stdout.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let missingDep = obj["missing_dependency"] as? String,
+               missingDep == "cabextract" {
+                let hint = (obj["install_hint"] as? String) ?? "brew install cabextract"
+                lastError = "Winetricks 缺少 cabextract 依赖。请在终端执行：\(hint)"
+            } else {
+                lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
         await refreshPrefixes()
         isBusy = false
@@ -1018,6 +1097,7 @@ final class BackendService: ObservableObject {
         }
 
         isInstallingApp = true
+        installerCancelledByUser = false
         lastError = nil
         detectedMissingVerbs = []
         detectedLocaleEmulatorHint = false
@@ -1040,57 +1120,71 @@ final class BackendService: ObservableObject {
         let script = cliScriptPath
         let env = buildCLIEnvironment()
 
-        let result = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                proc.arguments = [script] + args
-                proc.environment = env
+        let result: CLIResult = await withCheckedContinuation { continuation in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = [script] + args
+            proc.environment = env
 
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                proc.standardOutput = outPipe
-                proc.standardError = errPipe
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
 
-                do {
-                    try proc.run()
-                } catch {
-                    continuation.resume(returning: CLIResult(exitCode: 1, stdout: "", stderr: error.localizedDescription))
-                    return
-                }
+            let capture = StreamCaptureState()
 
-                var outBuf = Data()
-                var errBuf = Data()
-                let lock = NSLock()
-                outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
-                    let d = h.availableData
-                    if d.isEmpty { h.readabilityHandler = nil; return }
-                    lock.lock(); outBuf.append(d); lock.unlock()
-                    if let t = String(data: d, encoding: .utf8) {
-                        DispatchQueue.main.async { self?.appendLiveLog(t) }
-                    }
+            outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+                let d = h.availableData
+                if d.isEmpty { h.readabilityHandler = nil; return }
+                capture.appendOut(d)
+                if let t = String(data: d, encoding: .utf8) {
+                    DispatchQueue.main.async { self?.appendLiveLog(t) }
                 }
-                errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
-                    let d = h.availableData
-                    if d.isEmpty { h.readabilityHandler = nil; return }
-                    lock.lock(); errBuf.append(d); lock.unlock()
-                    if let t = String(data: d, encoding: .utf8) {
-                        DispatchQueue.main.async { self?.appendLiveLog(t) }
-                    }
+            }
+            errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+                let d = h.availableData
+                if d.isEmpty { h.readabilityHandler = nil; return }
+                capture.appendErr(d)
+                if let t = String(data: d, encoding: .utf8) {
+                    DispatchQueue.main.async { self?.appendLiveLog(t) }
                 }
-                proc.waitUntilExit()
+            }
+
+            proc.terminationHandler = { [weak self] terminated in
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
+                let remOut = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let remErr = errPipe.fileHandleForReading.readDataToEndOfFile()
+                let done = capture.finish(remOut: remOut, remErr: remErr)
 
-                continuation.resume(returning: CLIResult(
-                    exitCode: proc.terminationStatus,
-                    stdout: String(data: outBuf, encoding: .utf8) ?? "",
-                    stderr: String(data: errBuf, encoding: .utf8) ?? ""
-                ))
+                DispatchQueue.main.async {
+                    if self?.installerProcess === terminated {
+                        self?.installerProcess = nil
+                    }
+                    if let t = String(data: remOut, encoding: .utf8), !t.isEmpty { self?.appendLiveLog(t) }
+                    if let t = String(data: remErr, encoding: .utf8), !t.isEmpty { self?.appendLiveLog(t) }
+                    if done.shouldResume {
+                        continuation.resume(returning: CLIResult(exitCode: terminated.terminationStatus, stdout: done.outStr, stderr: done.errStr))
+                    }
+                }
+            }
+
+            do {
+                try proc.run()
+                self.installerProcess = proc
+            } catch {
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                if capture.claimResume() {
+                    continuation.resume(returning: CLIResult(exitCode: 1, stdout: "", stderr: error.localizedDescription))
+                }
             }
         }
 
         await refreshPrefixes()
+        let wasCancelled = installerCancelledByUser
+        installerCancelledByUser = false
+        installerProcess = nil
         isInstallingApp = false
 
         let marker = "PORT86_INSTALL_RESULT_JSON:"
@@ -1103,10 +1197,67 @@ final class BackendService: ObservableObject {
                 }
             }
         }
-        if result.exitCode != 0 {
+        if result.exitCode != 0 && !wasCancelled {
             lastError = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return nil
+    }
+
+    func cancelActiveInstaller(killPrefix: Bool, prefixPath: String? = nil, wineRoot: String? = nil, crossoverBottle: String? = nil) async {
+        installerCancelledByUser = true
+        if let proc = installerProcess, proc.isRunning {
+            proc.terminate()
+        }
+        installerProcess = nil
+        isInstallingApp = false
+        appendLiveLog(killPrefix
+            ? "\n[Port86] Force stopping installer and wineserver...\n"
+            : "\n[Port86] Stopped waiting on installer process.\n"
+        )
+        if killPrefix {
+            await launchPrefixTool(prefixPath: prefixPath, wineRoot: wineRoot, crossoverBottle: crossoverBottle, tool: "kill")
+        }
+    }
+
+    func killStuckRedistributables(prefixPath: String?, wineRoot: String?, crossoverBottle: String?) async -> Bool {
+        var args = ["prefix", "kill-redist", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+            if let wineRoot, !wineRoot.isEmpty {
+                args += ["--wine", wineRoot]
+            }
+        } else {
+            return false
+        }
+        appendLiveLog("\n$ gptk-x86 " + args.joined(separator: " ") + "\n")
+        let res = await runCLI(arguments: args)
+        if !res.stdout.isEmpty { appendLiveLog(res.stdout + "\n") }
+        if !res.stderr.isEmpty { appendLiveLog(res.stderr + "\n") }
+        return res.exitCode == 0
+    }
+
+    func scanInstallNow(prefixPath: String?, crossoverBottle: String?) async -> InstallAppResponse? {
+        var args = ["prefix", "scan-install", "--json"]
+        if let crossoverBottle, !crossoverBottle.isEmpty {
+            args += ["--crossover", crossoverBottle]
+        } else if let prefixPath, !prefixPath.isEmpty {
+            args += ["--prefix", prefixPath]
+        } else {
+            return nil
+        }
+        appendLiveLog("\n$ gptk-x86 " + args.joined(separator: " ") + "\n")
+        let res = await runCLI(arguments: args)
+        guard res.exitCode == 0,
+              let data = res.stdout.data(using: .utf8),
+              let parsed = try? JSONDecoder().decode(InstallAppResponse.self, from: data) else {
+            if !res.stderr.isEmpty {
+                lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return nil
+        }
+        return parsed
     }
 
     func fetchGcenxReleases() async {
@@ -1227,6 +1378,9 @@ final class BackendService: ObservableObject {
         try? fm.createDirectory(at: destDir, withIntermediateDirectories: true)
 
         let tarRes = await runExecutableDirect(path: "/usr/bin/tar", arguments: ["-xf", tmpArchive.path, "-C", destDir.path])
+        if tarRes.exitCode == 0 {
+            await stripQuarantineAttribute(at: destDir)
+        }
         isDownloadingEngine = false
         downloadPhase = ""
         downloadStatusText = ""
@@ -1237,6 +1391,10 @@ final class BackendService: ObservableObject {
         await refreshBottles()
         await refreshDoctor()
         return true
+    }
+
+    private func stripQuarantineAttribute(at url: URL) async {
+        _ = await runExecutableDirect(path: "/usr/bin/xattr", arguments: ["-dr", "com.apple.quarantine", url.path])
     }
 
     func importLocalWineEngine(url: URL) async -> Bool {
@@ -1252,6 +1410,7 @@ final class BackendService: ObservableObject {
             try? fm.removeItem(at: dest)
             do {
                 try fm.copyItem(at: url, to: dest)
+                await stripQuarantineAttribute(at: dest)
             } catch {
                 lastError = error.localizedDescription
                 isDownloadingEngine = false
@@ -1271,6 +1430,7 @@ final class BackendService: ObservableObject {
                 downloadStatusText = ""
                 return false
             }
+            await stripQuarantineAttribute(at: dest)
         } else {
             lastError = "Select a Wine *.app bundle or .tar.xz/.tar.gz archive."
             isDownloadingEngine = false
