@@ -30,6 +30,14 @@ final class LibraryStore: ObservableObject {
             var decoded = try decoder.decode([LibraryItem].self, from: data)
             var dirty = false
             for idx in decoded.indices {
+                if decoded[idx].productID.isEmpty {
+                    decoded[idx].productID = decoded[idx].resolvedProductID
+                    dirty = true
+                }
+                if decoded[idx].containerID.isEmpty {
+                    decoded[idx].containerID = decoded[idx].resolvedContainerID.rawValue
+                    dirty = true
+                }
                 if decoded[idx].arguments.contains("\0") {
                     decoded[idx].arguments = decoded[idx].arguments.replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
                     dirty = true
@@ -87,15 +95,19 @@ final class LibraryStore: ObservableObject {
     }
 
     func add(_ item: LibraryItem) {
-        items.insert(item, at: 0)
+        var normalized = item
+        normalizeIdentity(&normalized)
+        items.insert(normalized, at: 0)
         save()
     }
 
     func update(_ item: LibraryItem) {
-        if let idx = items.firstIndex(where: { $0.id == item.id }) {
-            items[idx] = item
+        var normalized = item
+        normalizeIdentity(&normalized)
+        if let idx = items.firstIndex(where: { $0.id == normalized.id }) {
+            items[idx] = normalized
         } else {
-            items.insert(item, at: 0)
+            items.insert(normalized, at: 0)
         }
         save()
     }
@@ -155,6 +167,8 @@ final class LibraryStore: ObservableObject {
         var copy = orig
         copy.id = newID
         copy.title = "\(orig.title) (Copy)"
+        copy.productID = "\(orig.resolvedProductID):copy:\(newID.uuidString)"
+        copy.containerID = orig.resolvedContainerID.rawValue
         copy.createdAt = Date()
         copy.lastLaunchedAt = nil
 
@@ -167,5 +181,14 @@ final class LibraryStore: ObservableObject {
         items.insert(copy, at: idx + 1)
         save()
         return copy
+    }
+
+    private func normalizeIdentity(_ item: inout LibraryItem) {
+        if item.productID.isEmpty {
+            item.productID = item.resolvedProductID
+        }
+        if item.containerID.isEmpty {
+            item.containerID = item.resolvedContainerID.rawValue
+        }
     }
 }

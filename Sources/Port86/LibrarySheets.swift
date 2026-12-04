@@ -1,4 +1,5 @@
 import AppKit
+import Port86Kit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -41,10 +42,22 @@ struct GraphicsBackendPickerView: View {
 
     @EnvironmentObject var l10n: L10n
 
+    private var resolution: BackendResolution {
+        BackendCompatibility.resolve(
+            containerKind: runnerMode == .crossoverBottle ? .crossover : .wine,
+            requested: selection.rawValue,
+            installedLayers: service.installedLayerKinds
+        )
+    }
+
+    private var allowedBackends: [GraphicsBackend] {
+        resolution.allowed.compactMap { GraphicsBackend(rawValue: $0.rawValue) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Picker("", selection: $selection) {
-                ForEach(GraphicsBackend.allCases) { b in
+                ForEach(allowedBackends) { b in
                     Text(b.title(l10n)).tag(b)
                 }
             }
@@ -55,19 +68,26 @@ struct GraphicsBackendPickerView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-            if runnerMode == .crossoverBottle && selection.requiresExternalLayer {
+            if runnerMode == .crossoverBottle {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                     Text(l10n.t(
-                        "\(selection.title(l10n)) 隔离层仅支持「独立 Wine 引擎」模式；CrossOver 容器请使用 D3DMetal-x86 或 Wine 原生。",
-                        "\(selection.title(l10n)) isolated layers require Standalone Wine mode; CrossOver bottles should use D3DMetal-x86 or WineD3D."
+                        "CrossOver 容器保留瓶子自身后端；Port86 的 D3DMetal/DXVK/DXMT 覆盖仅适用于独立 Wine 容器。",
+                        "CrossOver bottles keep their own backend; Port86 D3DMetal/DXVK/DXMT overlays apply only to standalone Wine containers."
                     ))
                     .font(.caption2)
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(6)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.12)))
+            } else if let warning = resolution.warning {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(warning)
+                        .font(.caption2)
+                }
             } else if selection.requiresExternalLayer && !service.isLayerInstalled(selection) {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.down.circle.fill")
@@ -93,6 +113,17 @@ struct GraphicsBackendPickerView: View {
             if service.graphicsLayers.isEmpty {
                 await service.refreshLayers()
             }
+            normalizeSelection()
+        }
+        .onAppear { normalizeSelection() }
+        .onChange(of: runnerMode) { _, _ in normalizeSelection() }
+        .onChange(of: service.installedLayerKinds) { _, _ in normalizeSelection() }
+    }
+
+    private func normalizeSelection() {
+        guard let effective = GraphicsBackend(rawValue: resolution.effective.rawValue) else { return }
+        if effective != selection {
+            selection = effective
         }
     }
 }
@@ -156,17 +187,7 @@ struct InstallExecutableSheet: View {
             if let initialURL {
                 exeURLString = initialURL.path
                 customTitle = initialURL.deletingPathExtension().lastPathComponent
-                let low = initialURL.lastPathComponent.lowercased()
-                if low.contains("setup") || low.contains("install") || initialURL.pathExtension.lowercased() == "msi" {
-                    directMode = false
-                    category = .app
-                    backend = .wineNative
-                    preset = "app"
-                } else {
-                    category = .game
-                    backend = .d3dmetal
-                    preset = "game"
-                }
+                inferSelection(for: initialURL)
             }
             if selectedBottle.isEmpty {
                 selectedBottle = service.bottlesResponse?.bottles.first?.bottle ?? ""
@@ -245,6 +266,7 @@ struct InstallExecutableSheet: View {
                         if panel.runModal() == .OK, let u = panel.url {
                             exeURLString = u.path
                             customTitle = u.deletingPathExtension().lastPathComponent
+                            inferSelection(for: u)
                         }
                     }
                     .controlSize(.small)
@@ -366,6 +388,19 @@ struct InstallExecutableSheet: View {
                 }
             }
             .padding(6)
+        }
+    }
+
+    private func inferSelection(for url: URL) {
+        let low = url.lastPathComponent.lowercased()
+        if low.contains("setup") || low.contains("install") || url.pathExtension.lowercased() == "msi" {
+            category = .app
+            backend = .wineNative
+            preset = "app"
+        } else {
+            category = .game
+            backend = .d3dmetal
+            preset = "game"
         }
     }
 

@@ -1,0 +1,78 @@
+import Foundation
+
+public enum ProductProvider: String, Codable, CaseIterable, Equatable, Sendable {
+    case manual
+    case steam
+}
+
+public enum ProductKind: String, Codable, CaseIterable, Equatable, Sendable {
+    case application
+    case game
+    case launcher
+}
+
+public enum ProductID {
+    public static var steamClient: String { "steam:client" }
+
+    public static func steamGame(_ appID: String) -> String {
+        "steam:\(appID)"
+    }
+
+    public static func manual(path: String) -> String {
+        "manual:\(path)"
+    }
+}
+
+public struct ContainerID: RawRepresentable, Codable, Hashable, Identifiable, Sendable {
+    public let rawValue: String
+    public var id: String { rawValue }
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public static func wine(_ path: String) -> ContainerID {
+        ContainerID(rawValue: "wine:\(path)")
+    }
+
+    public static func crossover(_ bottle: String) -> ContainerID {
+        ContainerID(rawValue: "crossover:\(bottle)")
+    }
+}
+
+public enum GraphicsBackendKind: String, Codable, CaseIterable, Sendable {
+    case d3dmetal
+    case dxvk
+    case dxmt
+    case wine
+}
+
+public struct ContainerRecord: Identifiable, Equatable, Sendable {
+    public enum Kind: String, Sendable {
+        case wine
+        case crossover
+    }
+
+    public let id: ContainerID
+    public let name: String
+    public let path: String
+    public let kind: Kind
+    public let ready: Bool
+    public let backend: GraphicsBackendKind
+
+    public init(
+        id: ContainerID,
+        name: String,
+        path: String,
+        kind: Kind,
+        ready: Bool,
+        backend: GraphicsBackendKind
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.kind = kind
+        self.ready = ready
+        self.backend = backend
+    }
+}

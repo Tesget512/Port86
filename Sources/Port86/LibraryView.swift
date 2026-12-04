@@ -22,25 +22,27 @@ struct LibraryView: View {
     @State private var folderPresentation: URLWrapper?
     @State private var editingItem: LibraryItem?
     @State private var showBatchScan = false
+    @State private var confirmBrokenRemoval = false
 
     private let gridColumns = [
         GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)
     ]
 
-    private var hasAnyEngineOrBottle: Bool {
-        !service.detectedWineEngines.isEmpty || !(service.bottlesResponse?.bottles.isEmpty ?? true)
-    }
-
-    private var needsDefaultPrefixGuide: Bool {
-        !service.detectedWineEngines.isEmpty && service.prefixes.isEmpty && (service.bottlesResponse?.bottles.isEmpty ?? true)
-    }
-
     private var brokenItems: [LibraryItem] {
         store.items.filter { service.itemHealthIssue($0) != nil }
     }
 
+    private var allProducts: [LibraryItem] {
+        var products = store.items
+        if let steamProduct = service.steamProductItem,
+           !products.contains(where: { $0.resolvedProductID == steamProduct.resolvedProductID }) {
+            products.insert(steamProduct, at: 0)
+        }
+        return products
+    }
+
     private var filteredItems: [LibraryItem] {
-        store.items.filter { item in
+        allProducts.filter { item in
             switch filter {
             case .all: break
             case .app: if item.category != .app { return false }
@@ -55,24 +57,54 @@ struct LibraryView: View {
         }
     }
 
-    private var steamInstalled: Bool {
-        service.steamStatus?.installed == true
-    }
-
-    private var showsSteamCard: Bool {
-        guard steamInstalled else { return false }
-        if filter == .app { return false }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return true }
-        return "Steam".localizedCaseInsensitiveContains(query)
-            || "Windows Steam".localizedCaseInsensitiveContains(query)
-    }
-
-    private var visibleItemCount: Int {
-        filteredItems.count + (showsSteamCard ? 1 : 0)
-    }
+    private var steamInstalled: Bool { service.steamStatus?.installed == true }
+    private var visibleItemCount: Int { filteredItems.count }
 
     var body: some View {
+        Group {
+            switch service.onboardingState {
+            case .loading, .failed, .needsEngine, .needsContainer:
+                OnboardingView(service: service)
+            case .ready:
+                libraryContent
+            }
+        }
+        .onAppear {
+            consumePendingURLs()
+        }
+        .onChange(of: service.pendingIncomingURLs) { _, _ in
+            consumePendingURLs()
+        }
+        .sheet(item: $installerPresentation) { wrap in
+            InstallExecutableSheet(service: service, store: store, initialURL: wrap.url)
+        }
+        .sheet(item: $folderPresentation) { wrap in
+            ImportFolderSheet(service: service, store: store, initialFolder: wrap.url)
+        }
+        .sheet(item: $editingItem) { item in
+            EditLibraryItemSheet(service: service, store: store, item: item)
+        }
+        .sheet(isPresented: $showBatchScan) {
+            BatchScanSheet(service: service, store: store)
+        }
+        .confirmationDialog(
+            l10n.t("移除失效库条目？", "Remove Broken Library Items?"),
+            isPresented: $confirmBrokenRemoval,
+            titleVisibility: .visible
+        ) {
+            Button(l10n.t("仅移除 Port86 记录", "Remove Port86 Records Only"), role: .destructive) {
+                store.deleteItems(ids: Set(brokenItems.map(\.id)))
+            }
+            Button(l10n.t("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(l10n.t(
+                "不会删除容器、游戏文件或 Steam 数据。",
+                "Containers, game files, and Steam data will not be deleted."
+            ))
+        }
+    }
+
+    private var libraryContent: some View {
         VStack(spacing: 0) {
             topToolbar
             Divider()
@@ -91,10 +123,6 @@ struct LibraryView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.14))
-                Divider()
-            }
-            if !hasAnyEngineOrBottle || needsDefaultPrefixGuide {
-                onboardingBanner
                 Divider()
             }
             if !brokenItems.isEmpty {
@@ -116,109 +144,6 @@ struct LibraryView: View {
                     .frame(height: 195)
             }
         }
-        .onAppear {
-            consumePendingURLs()
-        }
-        .onChange(of: service.pendingIncomingURLs) { _, _ in
-            consumePendingURLs()
-        }
-        .sheet(item: $installerPresentation) { wrap in
-            InstallExecutableSheet(service: service, store: store, initialURL: wrap.url)
-        }
-        .sheet(item: $folderPresentation) { wrap in
-            ImportFolderSheet(service: service, store: store, initialFolder: wrap.url)
-        }
-        .sheet(item: $editingItem) { item in
-            EditLibraryItemSheet(service: service, store: store, item: item)
-        }
-        .sheet(isPresented: $showBatchScan) {
-            BatchScanSheet(service: service, store: store)
-        }
-    }
-
-    @ViewBuilder
-    private var onboardingBanner: some View {
-        if !hasAnyEngineOrBottle {
-            HStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .font(.title3)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(l10n.t("尚未检测到可用的 Wine 引擎", "No Wine Engine Detected"))
-                        .font(.subheadline.bold())
-                    Text(l10n.t(
-                        "运行 Windows 软件前请先一键下载 Gcenx Wine 引擎（或安装 CrossOver）。",
-                        "Download a Gcenx Wine engine (or install CrossOver) before running Windows apps."
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    service.navigateToEngines()
-                } label: {
-                    Label(l10n.t("前往下载 Gcenx Wine", "Get Gcenx Wine"), systemImage: "arrow.down.circle.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color.orange.opacity(0.12))
-        } else if needsDefaultPrefixGuide {
-            HStack(spacing: 12) {
-                Image(systemName: "shippingbox.badge.plus")
-                    .foregroundStyle(.blue)
-                    .font(.title3)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(l10n.t("已检测到 Wine 引擎，尚未创建独立容器", "Wine Engine Ready — Create Your First Prefix"))
-                        .font(.subheadline.bold())
-                    Text(l10n.t(
-                        "点击右侧按钮一键创建带开源中/日文 TrueType 字库（霞鹜新晰黑）与运行库的默认容器，即可直接拖入软件/游戏。韩文需导入自定义字体或运行 winetricks cjkfonts。",
-                        "Create a default Wine prefix with the Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) and runtimes before adding apps. Korean requires importing custom fonts or running winetricks cjkfonts."
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if service.isBusy {
-                    ProgressView().controlSize(.small)
-                    if !service.prefixTaskStatus.isEmpty {
-                        Text(service.prefixTaskStatus)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if service.canCancelPrefixTask {
-                        Button(l10n.t("取消", "Cancel"), role: .destructive) {
-                            service.cancelActivePrefixTask()
-                        }
-                        .controlSize(.mini)
-                    }
-                }
-                Button {
-                    let firstWine = service.detectedWineEngines.first?.wineRoot ?? ""
-                    Task {
-                        _ = await service.createPrefix(
-                            name: "DefaultApps",
-                            wineRoot: firstWine,
-                            cjkFonts: true,
-                            dpi: 96,
-                            preset: "app",
-                            noWinetricks: false
-                        )
-                    }
-                } label: {
-                    Label(l10n.t("一键创建默认容器", "Create Default Prefix"), systemImage: "plus.circle.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(service.isBusy)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color.accentColor.opacity(0.10))
-        }
     }
 
     private var orphanedItemsBanner: some View {
@@ -233,7 +158,7 @@ struct LibraryView: View {
             .font(.caption)
             Spacer()
             Button(l10n.t("一键清理失效条目 (\(count))", "Remove Broken (\(count))"), role: .destructive) {
-                store.deleteItems(ids: Set(brokenItems.map(\.id)))
+                confirmBrokenRemoval = true
             }
             .controlSize(.small)
         }
@@ -371,7 +296,7 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var mainCanvas: some View {
-        if filteredItems.isEmpty && !showsSteamCard {
+        if filteredItems.isEmpty {
             VStack(spacing: 14) {
                 ContentUnavailableView(
                     store.items.isEmpty
@@ -403,9 +328,6 @@ struct LibraryView: View {
         } else {
             ScrollView {
                 LazyVGrid(columns: gridColumns, spacing: 12) {
-                    if showsSteamCard {
-                        steamLibraryCard
-                    }
                     ForEach(filteredItems) { item in
                         gridCard(item)
                     }
@@ -413,85 +335,6 @@ struct LibraryView: View {
                 .padding(14)
             }
         }
-    }
-
-    private var steamLibraryCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.blue.opacity(0.16))
-                    Image(systemName: "gamecontroller.fill")
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(.blue)
-                }
-                .frame(width: 44, height: 44)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Steam")
-                        .font(.headline)
-                    HStack(spacing: 5) {
-                        BadgeChip(text: l10n.t("游戏", "Game"), tint: .indigo)
-                        BadgeChip(text: "D3DMetal-x86", tint: .blue)
-                        if service.steamStatus?.proxyInstalled == true {
-                            BadgeChip(text: l10n.t("兼容层就绪", "Compatibility Ready"), tint: .green)
-                        }
-                    }
-                    Text(l10n.t("Port86 管理的 Windows Steam 容器", "Port86-managed Windows Steam container"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-
-            if let root = service.steamStatus?.steamRoot {
-                Text(root)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            HStack(spacing: 6) {
-                Button {
-                    showLiveLog = true
-                    Task {
-                        _ = await service.launchManagedSteam(
-                            language: l10n.language.steamLanguage
-                        )
-                    }
-                } label: {
-                    Label(l10n.t("启动", "Launch"), systemImage: "play.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(service.isSteamBusy)
-
-                Button {
-                    Task { _ = await service.syncSteamLibrary(into: store) }
-                } label: {
-                    Label(l10n.t("同步", "Sync"), systemImage: "arrow.triangle.2.circlepath")
-                }
-                .controlSize(.small)
-                .disabled(service.isSteamBusy)
-
-                Spacer(minLength: 4)
-
-                if service.isSteamBusy {
-                    ProgressView().controlSize(.small)
-                }
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        )
     }
 
     private func itemIconView(_ item: LibraryItem, size: CGFloat) -> some View {
@@ -538,6 +381,8 @@ struct LibraryView: View {
     private func gridCard(_ item: LibraryItem) -> some View {
         let isRunningThis = service.isItemRunning(item.id)
         let issue = service.itemHealthIssue(item)
+        let backendResolution = service.backendResolution(for: item)
+        let backendNeedsAttention = backendResolution.warning != nil
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 itemIconView(item, size: 44)
@@ -549,6 +394,12 @@ struct LibraryView: View {
                     HStack(spacing: 5) {
                         if let issue {
                             BadgeChip(text: issue.badgeText(l10n), tint: .red)
+                        }
+                        if item.isSteamProduct, service.steamStatus?.proxyInstalled == true {
+                            BadgeChip(text: l10n.t("兼容层就绪", "Compatibility Ready"), tint: .green)
+                        }
+                        if backendNeedsAttention && !item.isSteamProduct {
+                            BadgeChip(text: l10n.t("后端需调整", "Backend Needs Attention"), tint: .red)
                         }
                         BadgeChip(
                             text: item.category.title(l10n),
@@ -562,10 +413,16 @@ struct LibraryView: View {
                             BadgeChip(text: localeShortBadge(item.locale), tint: .blue)
                         }
                     }
-                    Text(containerLabel(item))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    Button {
+                        service.requestedContainerID = item.resolvedContainerID
+                        service.requestedTab = .containers
+                    } label: {
+                        Text(containerLabel(item))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
                 }
                 Spacer(minLength: 0)
             }
@@ -577,7 +434,29 @@ struct LibraryView: View {
                 .truncationMode(.middle)
 
             HStack(spacing: 6) {
-                if isRunningThis {
+                if item.isSteamProduct {
+                    Button {
+                        showLiveLog = true
+                        Task {
+                            _ = await service.launchManagedSteam(
+                                language: l10n.language.steamLanguage
+                            )
+                        }
+                    } label: {
+                        Label(l10n.t("启动", "Launch"), systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(service.isSteamBusy)
+
+                    Button {
+                        Task { _ = await service.syncSteamLibrary(into: store) }
+                    } label: {
+                        Label(l10n.t("同步", "Sync"), systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .controlSize(.small)
+                    .disabled(service.isSteamBusy)
+                } else if isRunningThis {
                     Button(role: .destructive) {
                         Task { await service.forceStopLibraryItem(item) }
                     } label: {
@@ -599,6 +478,14 @@ struct LibraryView: View {
                         Label(l10n.t("移除", "Remove"), systemImage: "trash")
                     }
                     .controlSize(.small)
+                } else if backendNeedsAttention {
+                    Button {
+                        editingItem = item
+                    } label: {
+                        Label(l10n.t("调整后端", "Fix Backend"), systemImage: "exclamationmark.triangle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 } else {
                     Button {
                         showLiveLog = true
@@ -612,14 +499,16 @@ struct LibraryView: View {
 
                 Spacer(minLength: 4)
 
-                Button {
-                    editingItem = item
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
+                if !item.isSteamProduct {
+                    Button {
+                        editingItem = item
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(l10n.t("编辑配置 (区域 / DLL覆写 / 虚拟桌面)", "Edit Settings (Locale / DLL Overrides / Virtual Desktop)"))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(l10n.t("编辑配置 (区域 / DLL覆写 / 虚拟桌面)", "Edit Settings (Locale / DLL Overrides / Virtual Desktop)"))
 
                 Button {
                     service.revealItemDirectory(item)
@@ -657,92 +546,115 @@ struct LibraryView: View {
     @ViewBuilder
     private func itemContextMenu(_ item: LibraryItem) -> some View {
         let isRunningThis = service.isItemRunning(item.id)
-        Button(l10n.t("启动", "Launch")) {
-            showLiveLog = true
-            service.launchLibraryItem(item, store: store)
-        }
-        .disabled(isRunningThis)
-        if isRunningThis {
-            Button(l10n.t("停止此应用", "Stop This App")) {
-                Task { await service.forceStopLibraryItem(item, killWineserver: false) }
-            }
-        }
-        Button(l10n.t("强制结束容器进程 (Kill Wineserver)", "Force Kill Wineserver")) {
-            Task { await service.forceStopLibraryItem(item, killWineserver: true) }
-        }
-        Menu(l10n.t("切换图形渲染层", "Switch Graphics Layer")) {
-            ForEach(GraphicsBackend.allCases) { b in
-                Button((item.graphicsBackend == b ? "✓ " : "") + b.title(l10n)) {
-                    var updated = item
-                    updated.graphicsBackend = b
-                    store.update(updated)
-                }
-            }
-        }
-        Menu(l10n.t("切换运行区域 (Locale)", "Switch Locale")) {
-            ForEach(AppLocaleOption.all) { opt in
-                Button((item.locale == opt.code ? "✓ " : "") + l10n.t(opt.labelZh, opt.labelEn)) {
-                    var updated = item
-                    updated.locale = opt.code
-                    store.update(updated)
-                }
-            }
-        }
-        Menu(l10n.t("字体方案 / 修复乱码", "Font Setup & Missing-Glyph Fix")) {
-            Button(l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑（推荐）", "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing (Recommended)")) {
+        if item.isSteamProduct {
+            Button(l10n.t("启动 Steam", "Launch Steam")) {
                 showLiveLog = true
                 Task {
-                    if item.runnerMode == .crossoverBottle {
-                        _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "noto", smooth: "rgb")
-                    } else {
-                        _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "noto", smooth: "rgb")
+                    _ = await service.launchManagedSteam(
+                        language: l10n.language.steamLanguage
+                    )
+                }
+            }
+            Button(l10n.t("同步 Steam 游戏", "Sync Steam Games")) {
+                Task { _ = await service.syncSteamLibrary(into: store) }
+            }
+            Button(l10n.t("打开 Steam 容器", "Open Steam Container")) {
+                service.requestedContainerID = item.resolvedContainerID
+                service.requestedTab = .containers
+            }
+            Button(l10n.t("在 Finder 中打开目录", "Open Folder in Finder")) {
+                service.revealItemDirectory(item)
+            }
+        } else {
+            Button(l10n.t("启动", "Launch")) {
+                showLiveLog = true
+                service.launchLibraryItem(item, store: store)
+            }
+            .disabled(isRunningThis)
+            if isRunningThis {
+                Button(l10n.t("停止此应用", "Stop This App")) {
+                    Task { await service.forceStopLibraryItem(item, killWineserver: false) }
+                }
+            }
+            Button(l10n.t("强制结束容器进程 (Kill Wineserver)", "Force Kill Wineserver")) {
+                Task { await service.forceStopLibraryItem(item, killWineserver: true) }
+            }
+            Menu(l10n.t("切换图形渲染层", "Switch Graphics Layer")) {
+                ForEach(service.backendResolution(for: item).allowed, id: \.rawValue) { kind in
+                    if let backend = GraphicsBackend(rawValue: kind.rawValue) {
+                        Button((item.graphicsBackend == backend ? "✓ " : "") + backend.title(l10n)) {
+                            var updated = item
+                            updated.graphicsBackend = backend
+                            store.update(updated)
+                        }
                     }
                 }
             }
-            Button(l10n.t("清空字体映射（原版字体模式）", "Clear Overrides (Windows Native Font Mode)")) {
-                Task {
-                    if item.runnerMode == .crossoverBottle {
-                        _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "reset", smooth: "rgb")
-                    } else {
-                        _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "reset", smooth: "rgb")
+            Menu(l10n.t("切换运行区域 (Locale)", "Switch Locale")) {
+                ForEach(AppLocaleOption.all) { opt in
+                    Button((item.locale == opt.code ? "✓ " : "") + l10n.t(opt.labelZh, opt.labelEn)) {
+                        var updated = item
+                        updated.locale = opt.code
+                        store.update(updated)
                     }
                 }
             }
-            Button(l10n.t("开启 RGB 字体抗锯齿平滑", "Enable RGB Font Smoothing")) {
-                Task {
-                    if item.runnerMode == .crossoverBottle {
-                        _ = await service.applyFontSmooth(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "rgb")
-                    } else {
-                        _ = await service.applyFontSmooth(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "rgb")
-                    }
-                }
-            }
-            if item.runnerMode == .customWine && !item.winePrefix.isEmpty {
-                Divider()
-                Button(l10n.t("Winetricks 兜底：安装 fakechinese", "Winetricks: fakechinese")) {
+            Menu(l10n.t("字体方案 / 修复乱码", "Font Setup & Missing-Glyph Fix")) {
+                Button(l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑（推荐）", "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing (Recommended)")) {
                     showLiveLog = true
-                    Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["fakechinese"]) }
+                    Task {
+                        if item.runnerMode == .crossoverBottle {
+                            _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "noto", smooth: "rgb")
+                        } else {
+                            _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "noto", smooth: "rgb")
+                        }
+                    }
                 }
-                Button(l10n.t("Winetricks 兜底：安装 cjkfonts（韩文方案）", "Winetricks: cjkfonts (Korean Option)")) {
-                    showLiveLog = true
-                    Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
+                Button(l10n.t("清空字体映射（原版字体模式）", "Clear Overrides (Windows Native Font Mode)")) {
+                    Task {
+                        if item.runnerMode == .crossoverBottle {
+                            _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "reset", smooth: "rgb")
+                        } else {
+                            _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "reset", smooth: "rgb")
+                        }
+                    }
+                }
+                Button(l10n.t("开启 RGB 字体抗锯齿平滑", "Enable RGB Font Smoothing")) {
+                    Task {
+                        if item.runnerMode == .crossoverBottle {
+                            _ = await service.applyFontSmooth(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "rgb")
+                        } else {
+                            _ = await service.applyFontSmooth(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "rgb")
+                        }
+                    }
+                }
+                if item.runnerMode == .customWine && !item.winePrefix.isEmpty {
+                    Divider()
+                    Button(l10n.t("Winetricks 兜底：安装 fakechinese", "Winetricks: fakechinese")) {
+                        showLiveLog = true
+                        Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["fakechinese"]) }
+                    }
+                    Button(l10n.t("Winetricks 兜底：安装 cjkfonts（韩文方案）", "Winetricks: cjkfonts (Korean Option)")) {
+                        showLiveLog = true
+                        Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
+                    }
                 }
             }
-        }
-        Divider()
-        Button(l10n.t("编辑配置…", "Edit Settings…")) { editingItem = item }
-        Button(l10n.t("复制配置", "Duplicate Config")) {
-            if let copy = store.duplicate(id: item.id) {
-                editingItem = copy
+            Divider()
+            Button(l10n.t("编辑配置…", "Edit Settings…")) { editingItem = item }
+            Button(l10n.t("复制配置", "Duplicate Config")) {
+                if let copy = store.duplicate(id: item.id) {
+                    editingItem = copy
+                }
             }
-        }
-        Button(l10n.t("导出为 .app 快捷方式…", "Export as macOS .app Shortcut…")) {
-            promptAndExportAppShortcut(for: item, service: service, l10n: l10n)
-        }
-        Button(l10n.t("在 Finder 中打开目录", "Open Folder in Finder")) { service.revealItemDirectory(item) }
-        Divider()
-        Button(l10n.t("从库中移除", "Remove from Library"), role: .destructive) {
-            store.delete(id: item.id)
+            Button(l10n.t("导出为 .app 快捷方式…", "Export as macOS .app Shortcut…")) {
+                promptAndExportAppShortcut(for: item, service: service, l10n: l10n)
+            }
+            Button(l10n.t("在 Finder 中打开目录", "Open Folder in Finder")) { service.revealItemDirectory(item) }
+            Divider()
+            Button(l10n.t("从库中移除", "Remove from Library"), role: .destructive) {
+                store.delete(id: item.id)
+            }
         }
     }
 

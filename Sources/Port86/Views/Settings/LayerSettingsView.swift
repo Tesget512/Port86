@@ -32,25 +32,56 @@ struct LayerSettingsView: View {
                     .controlSize(.small)
                 }
 
-                d3dMetalCard
-                layerCard(
-                    kind: "dxvk",
-                    title: "DXVK-macOS",
-                    subtitle: l10n.t(
-                        "DX10/11 → Vulkan → MoltenVK",
-                        "DX10/11 → Vulkan → MoltenVK"
-                    ),
-                    releases: service.dxvkReleases
-                )
-                layerCard(
-                    kind: "dxmt",
-                    title: "DXMT",
-                    subtitle: l10n.t(
-                        "实验性 DX10/11 → 原生 Metal",
-                        "Experimental DX10/11 → Native Metal"
-                    ),
-                    releases: service.dxmtReleases
-                )
+                if service.isInstallingLayer {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(service.layerDownloadStatusText.isEmpty
+                             ? l10n.t("正在安装图形转译层…", "Installing graphics layer…")
+                             : service.layerDownloadStatusText)
+                            .font(.caption)
+                        ProgressView(value: service.layerDownloadProgress)
+                            .progressViewStyle(.linear)
+                    }
+                    .padding(10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                switch service.layersState {
+                case .loading where service.graphicsLayers.isEmpty:
+                    ProgressView(l10n.t("正在读取图形转译层…", "Loading graphics layers…"))
+                        .frame(maxWidth: .infinity, minHeight: 180)
+                case let .failed(message):
+                    VStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(message)
+                            .font(.caption)
+                            .textSelection(.enabled)
+                        Button(l10n.t("重试", "Retry")) {
+                            Task { await service.refreshLayers() }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 180)
+                default:
+                    d3dMetalCard
+                    layerCard(
+                        kind: "dxvk",
+                        title: "DXVK-macOS",
+                        subtitle: l10n.t(
+                            "DX10/11 → Vulkan → MoltenVK",
+                            "DX10/11 → Vulkan → MoltenVK"
+                        ),
+                        releases: service.dxvkReleases
+                    )
+                    layerCard(
+                        kind: "dxmt",
+                        title: "DXMT",
+                        subtitle: l10n.t(
+                            "实验性 DX10/11 → 原生 Metal",
+                            "Experimental DX10/11 → Native Metal"
+                        ),
+                        releases: service.dxmtReleases
+                    )
+                }
             }
             .padding(18)
         }
@@ -144,10 +175,12 @@ struct LayerSettingsView: View {
                         importLayer(kind: kind)
                     }
                     .controlSize(.small)
+                    .disabled(service.isInstallingLayer)
                     Button(l10n.t("获取 Releases", "Fetch Releases")) {
                         Task { await service.fetchLayerReleases(kind: kind) }
                     }
                     .controlSize(.small)
+                    .disabled(service.isInstallingLayer)
                     if layer?.installed == true {
                         Button(l10n.t("移除", "Remove"), role: .destructive) {
                             let count = store.items.filter {
@@ -182,6 +215,7 @@ struct LayerSettingsView: View {
                                     }
                                 }
                                 .controlSize(.mini)
+                                .disabled(service.isInstallingLayer)
                             }
                         }
                     }

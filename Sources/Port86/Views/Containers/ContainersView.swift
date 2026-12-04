@@ -42,9 +42,13 @@ struct ContainersView: View {
                 detail
             }
         }
-        .onAppear { ensureSelection() }
+        .onAppear {
+            ensureSelection()
+            applyRequestedContainer()
+        }
         .onChange(of: service.prefixes.map(\.path)) { _, _ in ensureSelection() }
         .onChange(of: service.bottlesResponse?.bottles.map(\.bottle)) { _, _ in ensureSelection() }
+        .onChange(of: service.requestedContainerID) { _, _ in applyRequestedContainer() }
         .onChange(of: selection) { _, _ in loadSelectedConfiguration() }
         .sheet(isPresented: $showCreatePrefix) {
             CreatePrefixSheet(service: service)
@@ -176,6 +180,12 @@ struct ContainersView: View {
                         subtitle: prefix.path,
                         ready: prefix.initialized
                     )
+                    Text(l10n.t(
+                        "\(store.items.filter { $0.runnerMode == .customWine && $0.winePrefix == prefix.path }.count) 个库条目关联此容器",
+                        "\(store.items.filter { $0.runnerMode == .customWine && $0.winePrefix == prefix.path }.count) library items use this container"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                     HStack(spacing: 8) {
                         Button(l10n.t("打开 C 盘", "Open C: Drive")) {
@@ -211,6 +221,24 @@ struct ContainersView: View {
                         Spacer()
                     }
                     .controlSize(.small)
+
+                    if let performance = service.lastClonePerformance,
+                       URL(fileURLWithPath: performance.dest).lastPathComponent == prefix.name {
+                        HStack(spacing: 8) {
+                            Image(systemName: performance.cowUsed ? "bolt.fill" : "doc.on.doc.fill")
+                                .foregroundStyle(performance.cowUsed ? .green : .orange)
+                            Text(
+                                performance.elapsedMs.map {
+                                    l10n.t(
+                                        "APFS CoW 克隆耗时 \($0) ms",
+                                        "APFS CoW clone took \($0) ms"
+                                    )
+                                } ?? l10n.t("容器克隆完成", "Container clone completed")
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
 
                     DisclosureGroup(isExpanded: $advancedExpanded) {
                         wineAdvanced(prefix)
@@ -454,8 +482,28 @@ struct ContainersView: View {
                 containerStatus(
                     title: bottle.bottle,
                     subtitle: bottle.bottlePath,
-                    ready: bottle.installed
+                    ready: FileManager.default.fileExists(atPath: bottle.bottlePath)
                 )
+                HStack(spacing: 8) {
+                    BadgeChip(
+                        text: bottle.installed
+                            ? l10n.t("Port86 覆盖已安装", "Port86 Overlay Installed")
+                            : l10n.t("原生 CrossOver 后端", "Stock CrossOver Backend"),
+                        tint: bottle.installed ? .green : .secondary
+                    )
+                    if let backend = bottle.cxGraphicsBackend, !backend.isEmpty {
+                        BadgeChip(text: backend.uppercased(), tint: .blue)
+                    }
+                    if bottle.checksumOk == false {
+                        BadgeChip(text: l10n.t("校验异常", "Checksum Mismatch"), tint: .red)
+                    }
+                }
+                Text(l10n.t(
+                    "\(store.items.filter { $0.runnerMode == .crossoverBottle && $0.selectedBottle == bottle.bottle }.count) 个库条目关联此容器",
+                    "\(store.items.filter { $0.runnerMode == .crossoverBottle && $0.selectedBottle == bottle.bottle }.count) library items use this container"
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 HStack {
                     Button(l10n.t("打开容器", "Open Container")) {
                         service.revealInFinder(path: bottle.bottlePath)
@@ -651,6 +699,16 @@ struct ContainersView: View {
             selection = nil
         }
         loadSelectedConfiguration()
+    }
+
+    private func applyRequestedContainer() {
+        guard let requested = service.requestedContainerID else { return }
+        if requested.rawValue.hasPrefix("wine:") {
+            selection = .wine(String(requested.rawValue.dropFirst("wine:".count)))
+        } else if requested.rawValue.hasPrefix("crossover:") {
+            selection = .crossover(String(requested.rawValue.dropFirst("crossover:".count)))
+        }
+        service.requestedContainerID = nil
     }
 
     private func loadSelectedConfiguration() {

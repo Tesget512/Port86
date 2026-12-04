@@ -1,4 +1,5 @@
 import Foundation
+import Port86Kit
 
 enum PatcherTab: String, CaseIterable, Identifiable {
     case library = "Library"
@@ -582,6 +583,10 @@ enum LibraryItemIssue: Equatable {
 struct LibraryItem: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var title: String
+    var provider: ProductProvider = .manual
+    var productID: String = ""
+    var productKind: ProductKind = .game
+    var containerID: String = ""
     var category: AppCategory = .game
     var exePath: String
     var workingDir: String = ""
@@ -611,6 +616,7 @@ struct LibraryItem: Codable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, category, exePath, workingDir, arguments, iconPath
+        case provider, productID, productKind, containerID
         case runnerMode, selectedBottle, wineRoot, winePrefix, graphicsBackend
         case locale, useChineseLocale, dllOverrides, virtualDesktopEnabled, virtualDesktopResolution
         case customEnv, options, noCache, profile
@@ -621,6 +627,10 @@ struct LibraryItem: Codable, Identifiable, Equatable {
     init(
         id: UUID = UUID(),
         title: String,
+        provider: ProductProvider = .manual,
+        productID: String = "",
+        productKind: ProductKind = .game,
+        containerID: String = "",
         category: AppCategory = .game,
         exePath: String,
         workingDir: String = "",
@@ -650,6 +660,10 @@ struct LibraryItem: Codable, Identifiable, Equatable {
     ) {
         self.id = id
         self.title = title
+        self.provider = provider
+        self.productID = productID
+        self.productKind = productKind
+        self.containerID = containerID
         self.category = category
         self.exePath = exePath
         self.workingDir = workingDir
@@ -682,6 +696,10 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         title = try c.decode(String.self, forKey: .title)
+        provider = try c.decodeIfPresent(ProductProvider.self, forKey: .provider) ?? .manual
+        productID = try c.decodeIfPresent(String.self, forKey: .productID) ?? ""
+        productKind = try c.decodeIfPresent(ProductKind.self, forKey: .productKind) ?? .game
+        containerID = try c.decodeIfPresent(String.self, forKey: .containerID) ?? ""
         category = try c.decodeIfPresent(AppCategory.self, forKey: .category) ?? .game
         exePath = try c.decode(String.self, forKey: .exePath)
         workingDir = try c.decodeIfPresent(String.self, forKey: .workingDir) ?? ""
@@ -719,6 +737,10 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(title, forKey: .title)
+        try c.encode(provider, forKey: .provider)
+        try c.encode(productID, forKey: .productID)
+        try c.encode(productKind, forKey: .productKind)
+        try c.encode(containerID, forKey: .containerID)
         try c.encode(category, forKey: .category)
         try c.encode(exePath, forKey: .exePath)
         try c.encode(workingDir, forKey: .workingDir)
@@ -745,6 +767,24 @@ struct LibraryItem: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(linkedSourceFolder, forKey: .linkedSourceFolder)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encodeIfPresent(lastLaunchedAt, forKey: .lastLaunchedAt)
+    }
+
+    var resolvedProductID: String {
+        productID.isEmpty ? ProductID.manual(path: exePath) : productID
+    }
+
+    var resolvedContainerID: ContainerID {
+        if !containerID.isEmpty {
+            return ContainerID(rawValue: containerID)
+        }
+        if runnerMode == .crossoverBottle {
+            return .crossover(selectedBottle)
+        }
+        return .wine(winePrefix)
+    }
+
+    var isSteamProduct: Bool {
+        provider == .steam
     }
 }
 
@@ -885,6 +925,7 @@ struct PrefixDrivesResponse: Codable {
 struct PrefixCloneResponse: Codable {
     let ok: Bool
     let cowUsed: Bool
+    let elapsedMs: Int?
     let source: String
     let dest: String
     let prefix: PrefixSummary?
@@ -892,7 +933,14 @@ struct PrefixCloneResponse: Codable {
     enum CodingKeys: String, CodingKey {
         case ok, source, dest, prefix
         case cowUsed = "cow_used"
+        case elapsedMs = "elapsed_ms"
     }
+}
+
+struct ClonePerformance: Equatable {
+    let dest: String
+    let cowUsed: Bool
+    let elapsedMs: Int?
 }
 
 struct PrefixSummary: Codable, Identifiable, Equatable {

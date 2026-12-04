@@ -193,6 +193,11 @@ struct Port86App: App {
                 Divider()
             }
 
+            OperationCenterView(
+                center: service.operations,
+                onCancel: service.cancelOperation
+            )
+
             switch selectedRoute {
             case .library:
                 LibraryView(service: service, store: libraryStore)

@@ -1,0 +1,122 @@
+import Combine
+import Foundation
+
+public enum OperationKind: String, CaseIterable, Sendable {
+    case containerInit
+    case containerClone
+    case steamInstall
+    case steamLaunch
+    case steamSync
+    case runtimeInstall
+    case graphicsLayer
+    case engineInstall
+}
+
+public enum OperationStatus: Equatable, Sendable {
+    case running
+    case completed
+    case failed(String)
+    case cancelled
+}
+
+public struct OperationRecord: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let kind: OperationKind
+    public let title: String
+    public var phase: String
+    public var detail: String
+    public var progress: Double
+    public var status: OperationStatus
+    public var isCancellable: Bool
+    public let startedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        kind: OperationKind,
+        title: String,
+        phase: String = "",
+        detail: String = "",
+        progress: Double = 0,
+        status: OperationStatus = .running,
+        isCancellable: Bool = false,
+        startedAt: Date = Date()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.phase = phase
+        self.detail = detail
+        self.progress = min(1, max(0, progress))
+        self.status = status
+        self.isCancellable = isCancellable
+        self.startedAt = startedAt
+    }
+}
+
+@MainActor
+public final class OperationCenter: ObservableObject {
+    @Published public private(set) var operations: [OperationRecord] = []
+
+    public init() {}
+
+    public var active: [OperationRecord] {
+        operations.filter { $0.status == .running }
+    }
+
+    @discardableResult
+    public func start(
+        kind: OperationKind,
+        title: String,
+        phase: String = "",
+        detail: String = "",
+        cancellable: Bool = false
+    ) -> UUID {
+        let record = OperationRecord(
+            kind: kind,
+            title: title,
+            phase: phase,
+            detail: detail,
+            isCancellable: cancellable
+        )
+        operations.append(record)
+        return record.id
+    }
+
+    public func update(
+        id: UUID,
+        phase: String? = nil,
+        detail: String? = nil,
+        progress: Double? = nil
+    ) {
+        guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        if let phase { operations[index].phase = phase }
+        if let detail { operations[index].detail = detail }
+        if let progress {
+            operations[index].progress = min(1, max(0, progress))
+        }
+    }
+
+    public func complete(id: UUID) {
+        guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        operations[index].status = .completed
+        operations[index].progress = 1
+        operations[index].isCancellable = false
+    }
+
+    public func fail(id: UUID, error: String) {
+        guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        operations[index].status = .failed(error)
+        operations[index].detail = error
+        operations[index].isCancellable = false
+    }
+
+    public func cancel(id: UUID) {
+        guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        operations[index].status = .cancelled
+        operations[index].isCancellable = false
+    }
+
+    public func dismiss(id: UUID) {
+        operations.removeAll { $0.id == id }
+    }
+}

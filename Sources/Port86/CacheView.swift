@@ -16,12 +16,30 @@ struct CacheView: View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            HStack(spacing: 0) {
-                entryList
-                Divider()
-                detailPane
+            switch service.cacheState {
+            case .loading where service.cacheResponse == nil:
+                ProgressView(l10n.t("正在读取着色器缓存…", "Loading shader cache…"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case let .failed(message):
+                VStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(message)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                    Button(l10n.t("重试", "Retry")) {
+                        Task { await service.refreshCache() }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            default:
+                HStack(spacing: 0) {
+                    entryList
+                    Divider()
+                    detailPane
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
         .confirmationDialog(
             l10n.t("清理全部着色器与管线缓存？", "Clean All Shader & Pipeline Caches?"),

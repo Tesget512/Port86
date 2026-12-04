@@ -10,27 +10,35 @@ struct DoctorView: View {
             headerBar
             Divider()
             ScrollView {
-                if let doc = service.doctorResponse {
-                    VStack(alignment: .leading, spacing: 12) {
-                        hostAndRuntimeCard(doc)
-                        hostToolsCard(doc)
-                        enginesAndLayersCard(doc)
-                        ForEach(doc.hardware.gpus) { gpu in
-                            gpuCard(gpu)
+                switch service.doctorState {
+                case .loading:
+                    ProgressView(l10n.t("正在执行硬件探测…", "Running hardware probe…"))
+                        .frame(maxWidth: .infinity, minHeight: 360)
+                case let .failed(message):
+                    VStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(message)
+                            .font(.caption)
+                            .textSelection(.enabled)
+                        Button(l10n.t("重新探测", "Retry")) {
+                            Task { await service.refreshDoctor() }
                         }
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    ContentUnavailableView(
-                        l10n.t("正在执行硬件探测…", "Running Hardware Probe…"),
-                        systemImage: "stethoscope",
-                        description: Text(l10n.t(
-                            "正在检测 Metal 3 GPU 特性、CrossOver / 独立 Wine 安装及内置 D3DMetal-x86 二进制完整性。",
-                            "Querying Metal 3 GPU capabilities, CrossOver / standalone Wine installs, and embedded D3DMetal-x86 binaries."
-                        ))
-                    )
                     .frame(maxWidth: .infinity, minHeight: 360)
+                case .ready:
+                    if let doc = service.doctorResponse {
+                        VStack(alignment: .leading, spacing: 12) {
+                            hostAndRuntimeCard(doc)
+                            hostToolsCard(doc)
+                            enginesAndLayersCard(doc)
+                            ForEach(doc.hardware.gpus) { gpu in
+                                gpuCard(gpu)
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
