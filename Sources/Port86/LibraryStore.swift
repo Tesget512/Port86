@@ -1,4 +1,5 @@
 import Foundation
+import Port86Kit
 
 @MainActor
 final class LibraryStore: ObservableObject {
@@ -10,9 +11,7 @@ final class LibraryStore: ObservableObject {
     let iconsDir: URL
 
     init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        self.supportDir = appSupport.appendingPathComponent("Port86", isDirectory: true)
+        self.supportDir = Port86Paths.supportDirectory()
         self.libraryURL = supportDir.appendingPathComponent("library.json")
         self.iconsDir = supportDir.appendingPathComponent("Icons", isDirectory: true)
         load()

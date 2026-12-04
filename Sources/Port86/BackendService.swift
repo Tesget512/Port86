@@ -221,9 +221,7 @@ final class BackendService: ObservableObject {
     }
 
     var port86SupportDir: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return appSupport.appendingPathComponent("Port86", isDirectory: true)
+        Port86Paths.supportDirectory()
     }
 
     var defaultPrefixesRoot: URL {
