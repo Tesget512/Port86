@@ -1,25 +1,25 @@
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct ResourceStateTests {
-    @Test func loadingHasNoStaleValueOrError() {
+final class ResourceStateTests: XCTestCase {
+    func testLoadingHasNoStaleValueOrError() {
         let state = ResourceState<Int>.loading
-        #expect(state.isLoading)
-        #expect(state.value == nil)
-        #expect(state.error == nil)
+        XCTAssertTrue(state.isLoading)
+        XCTAssertNil(state.value)
+        XCTAssertNil(state.error)
     }
 
-    @Test func readyCarriesValue() {
+    func testReadyCarriesValue() {
         let state = ResourceState<Int>.ready(42)
-        #expect(!state.isLoading)
-        #expect(state.value == 42)
-        #expect(state.error == nil)
+        XCTAssertFalse(state.isLoading)
+        XCTAssertEqual(state.value, 42)
+        XCTAssertNil(state.error)
     }
 
-    @Test func failedCarriesRecoverableMessage() {
+    func testFailedCarriesRecoverableMessage() {
         let state = ResourceState<Int>.failed("network unavailable")
-        #expect(!state.isLoading)
-        #expect(state.value == nil)
-        #expect(state.error == "network unavailable")
+        XCTAssertFalse(state.isLoading)
+        XCTAssertNil(state.value)
+        XCTAssertEqual(state.error, "network unavailable")
     }
 }

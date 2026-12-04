@@ -1,21 +1,24 @@
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct AppRouteTests {
-    @Test func topLevelRoutesAreExactlyThree() {
-        #expect(AppRoute.allCases == [.library, .containers, .settings])
+final class AppRouteTests: XCTestCase {
+    func testTopLevelRoutesAreExactlyThree() {
+        XCTAssertEqual(AppRoute.allCases, [.library, .containers, .settings])
     }
 
-    @Test func settingsContainsOnlyGlobalSections() {
-        #expect(
-            SettingsSection.allCases
-                == [.engines, .layers, .cache, .diagnostics]
+    func testSettingsContainsOnlyGlobalSections() {
+        XCTAssertEqual(
+            SettingsSection.allCases,
+            [.engines, .layers, .cache, .diagnostics]
         )
     }
 
-    @Test func containerSelectionSeparatesPrefixAndBottleNamespaces() {
-        #expect(ContainerSelection.wine("/tmp/A").id == "wine:/tmp/A")
-        #expect(ContainerSelection.crossover("A").id == "crossover:A")
-        #expect(ContainerSelection.wine("A").id != ContainerSelection.crossover("A").id)
+    func testContainerSelectionSeparatesPrefixAndBottleNamespaces() {
+        XCTAssertEqual(ContainerSelection.wine("/tmp/A").id, "wine:/tmp/A")
+        XCTAssertEqual(ContainerSelection.crossover("A").id, "crossover:A")
+        XCTAssertNotEqual(
+            ContainerSelection.wine("A").id,
+            ContainerSelection.crossover("A").id
+        )
     }
 }

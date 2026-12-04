@@ -1,35 +1,35 @@
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct BackendCompatibilityTests {
-    @Test func crossoverRejectsExternalPort86Layers() {
+final class BackendCompatibilityTests: XCTestCase {
+    func testCrossoverRejectsExternalPort86Layers() {
         let resolution = BackendCompatibility.resolve(
             containerKind: .crossover,
             requested: "dxvk",
             installedLayers: ["dxvk", "dxmt"]
         )
-        #expect(resolution.effective == .wine)
-        #expect(resolution.allowed == [.wine])
-        #expect(resolution.warning != nil)
+        XCTAssertEqual(resolution.effective, .wine)
+        XCTAssertEqual(resolution.allowed, [.wine])
+        XCTAssertNotNil(resolution.warning)
     }
 
-    @Test func wineKeepsAvailableRequestedLayer() {
+    func testWineKeepsAvailableRequestedLayer() {
         let resolution = BackendCompatibility.resolve(
             containerKind: .wine,
             requested: "dxvk",
             installedLayers: ["dxvk"]
         )
-        #expect(resolution.effective == .dxvk)
-        #expect(resolution.warning == nil)
+        XCTAssertEqual(resolution.effective, .dxvk)
+        XCTAssertNil(resolution.warning)
     }
 
-    @Test func wineFallsBackWhenRequestedLayerIsMissing() {
+    func testWineFallsBackWhenRequestedLayerIsMissing() {
         let resolution = BackendCompatibility.resolve(
             containerKind: .wine,
             requested: "dxmt",
             installedLayers: []
         )
-        #expect(resolution.effective == .d3dmetal)
-        #expect(resolution.warning != nil)
+        XCTAssertEqual(resolution.effective, .d3dmetal)
+        XCTAssertNotNil(resolution.warning)
     }
 }

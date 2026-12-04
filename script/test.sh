@@ -1,13 +1,13 @@
 #!/bin/sh
 set -eu
 
-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
-exec /usr/bin/swift test \
-  --enable-swift-testing \
-  --disable-xctest \
-  -Xswiftc -F -Xswiftc /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
-  -Xlinker -F -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
-  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/Frameworks \
-  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib
+if ! /usr/bin/xcrun --find xctest >/dev/null 2>&1; then
+  printf '%s\n' 'XCTest requires a full Xcode installation.' >&2
+  exit 2
+fi
+
+exec /usr/bin/xcrun swift test \
+  --enable-xctest \
+  --disable-swift-testing

@@ -1,8 +1,8 @@
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct WineActivatorTests {
-    @Test func parsesWinePrefixAndProgramTail() throws {
+final class WineActivatorTests: XCTestCase {
+    func testParsesWinePrefixAndProgramTail() throws {
         let command = try WineActivatorCommand.parse([
             "--wine", "/Applications/Wine/bin/wine",
             "--prefix", "/tmp/Prefixes/Steam",
@@ -10,17 +10,19 @@ import Testing
             #"C:\Program Files (x86)\Steam\steam.exe"#,
             "-silent",
         ])
-        #expect(command.wine == "/Applications/Wine/bin/wine")
-        #expect(command.prefix == "/tmp/Prefixes/Steam")
-        #expect(
-            command.program
-                == [#"C:\Program Files (x86)\Steam\steam.exe"#, "-silent"]
+        XCTAssertEqual(command.wine, "/Applications/Wine/bin/wine")
+        XCTAssertEqual(command.prefix, "/tmp/Prefixes/Steam")
+        XCTAssertEqual(
+            command.program,
+            [#"C:\Program Files (x86)\Steam\steam.exe"#, "-silent"]
         )
     }
 
-    @Test func rejectsMissingProgram() {
-        #expect(throws: WineActivatorError.self) {
+    func testRejectsMissingProgram() {
+        XCTAssertThrowsError(
             try WineActivatorCommand.parse(["--wine", "/tmp/wine", "--"])
+        ) { error in
+            XCTAssertTrue(error is WineActivatorError)
         }
     }
 }

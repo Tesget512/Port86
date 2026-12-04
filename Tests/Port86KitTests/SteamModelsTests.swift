@@ -1,9 +1,9 @@
 import Foundation
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct SteamModelsTests {
-    @Test func decodesScanResponse() throws {
+final class SteamModelsTests: XCTestCase {
+    func testDecodesScanResponse() throws {
         let json = """
         {
           "ok": true,
@@ -22,19 +22,20 @@ import Testing
         }
         """.data(using: .utf8)!
         let response = try JSONDecoder().decode(SteamScanResponse.self, from: json)
-        #expect(response.apps.map(\.appid) == ["100"])
-        #expect(response.apps[0].name == "Game A")
+        XCTAssertEqual(response.apps.map(\.appid), ["100"])
+        XCTAssertEqual(response.apps[0].name, "Game A")
     }
 
-    @Test func steamCommandBuilderUsesManagedPrefixAndMode() {
-        #expect(SteamCEFMode.allCases.first == .inProcessDisableGPU)
+    func testSteamCommandBuilderUsesManagedPrefixAndMode() {
+        XCTAssertEqual(SteamCEFMode.allCases.first, .inProcessDisableGPU)
 
         let command = SteamCommand.scanGames(
             prefix: "/tmp/Port86/Prefixes/Steam"
         ).arguments
-        #expect(
+        XCTAssertEqual(
             command
-                == ["steam", "scan-games", "--prefix", "/tmp/Port86/Prefixes/Steam", "--json"]
+                ,
+            ["steam", "scan-games", "--prefix", "/tmp/Port86/Prefixes/Steam", "--json"]
         )
 
         let launch = SteamCommand.launch(
@@ -44,10 +45,10 @@ import Testing
             language: .simplifiedChinese,
             dryRun: true
         ).arguments
-        #expect(launch.contains("--dry-run"))
-        #expect(launch.contains("disable-gpu-compositing"))
-        #expect(launch.contains("--language"))
-        #expect(launch.contains("schinese"))
+        XCTAssertTrue(launch.contains("--dry-run"))
+        XCTAssertTrue(launch.contains("disable-gpu-compositing"))
+        XCTAssertTrue(launch.contains("--language"))
+        XCTAssertTrue(launch.contains("schinese"))
 
         let combined = SteamCommand.launch(
             prefix: "/tmp/Port86/Prefixes/Steam",
@@ -56,6 +57,6 @@ import Testing
             language: .english,
             dryRun: true
         ).arguments
-        #expect(combined.contains("in-process-disable-gpu"))
+        XCTAssertTrue(combined.contains("in-process-disable-gpu"))
     }
 }

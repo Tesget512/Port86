@@ -1,19 +1,112 @@
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct LogNoiseFilterTests {
-    @Test func suppressesMacOSTasksetCpusetWarning() {
+final class LogNoiseFilterTests: XCTestCase {
+    func testSuppressesMacOSTasksetCpusetWarning() {
         let line = "winetricks: warning: taskset/cpuset not available on your platform!"
-        #expect(LogNoiseFilter.shouldSuppress(line: line))
+        XCTAssertTrue(LogNoiseFilter.shouldSuppress(line: line))
     }
 
-    @Test func suppressionIsCaseInsensitive() {
+    func testSuppressesBareTasksetWarningFromNestedWinetricks() {
+        let line = "warning: taskset/cpuset not available on your platform!"
+        XCTAssertTrue(LogNoiseFilter.shouldSuppress(line: line))
+    }
+
+    func testSuppressionIsCaseInsensitive() {
         let line = "Winetricks: WARNING: Taskset/Cpuset Not Available On Your Platform!"
-        #expect(LogNoiseFilter.shouldSuppress(line: line))
+        XCTAssertTrue(LogNoiseFilter.shouldSuppress(line: line))
     }
 
-    @Test func preservesActionableWinetricksErrors() {
+    func testPreservesActionableWinetricksErrors() {
         let line = "winetricks: error: failed to download corefonts"
-        #expect(!LogNoiseFilter.shouldSuppress(line: line))
+        XCTAssertFalse(LogNoiseFilter.shouldSuppress(line: line))
+    }
+
+    func testClampsLargeLogsToBoundedTail() {
+        let text = String(repeating: "a", count: 100) + "TAIL"
+        let clamped = LogBuffer.clampedTail(
+            text,
+            limit: 80,
+            keeping: 60
+        )
+        XCTAssertEqual(clamped.count, 60)
+        XCTAssertTrue(clamped.hasSuffix("TAIL"))
+    }
+
+    func testKeepsShortLogsUnchanged() {
+        XCTAssertEqual(
+            LogBuffer.clampedTail("short", limit: 80, keeping: 60)
+                ,
+            "short"
+        )
+    }
+
+    func testSuppressesCurlProgressButKeepsActionableErrors() {
+        XCTAssertTrue(
+            LogNoiseFilter.shouldSuppress(
+                line: "% Total    % Received % Xferd  Average Speed   Time    Time     Time  Current"
+            )
+        )
+        XCTAssertTrue(
+            LogNoiseFilter.shouldSuppress(
+                line: " 17  129M   17 22.3M    0     0   515k      0  0:04:16  0:00:44  0:03:32 681k"
+            )
+        )
+        XCTAssertFalse(
+            LogNoiseFilter.shouldSuppress(
+                line: "curl: (22) The requested URL returned error: 404"
+            )
+        )
+    }
+
+    func testSuppressesWgetProgressButKeepsProgressProtocol() {
+        XCTAssertTrue(
+            LogNoiseFilter.shouldSuppress(
+                line: "  0K .......... .......... .......... .......... ..........  5%"
+            )
+        )
+        XCTAssertTrue(
+            LogNoiseFilter.shouldSuppress(
+                line: "100%[======================================>] 12.3M  3.4MB/s"
+            )
+        )
+        XCTAssertFalse(
+            LogNoiseFilter.shouldSuppress(
+                line: "PORT86_PROGRESS:3/6:winetricks: installing corefonts..."
+            )
+        )
+    }
+
+    func testFilteredTextDropsOnlyNoise() {
+        let text = """
+        warning: taskset/cpuset not available on your platform!
+        PORT86_PROGRESS:6/6:installing fonts
+        curl: (22) The requested URL returned error: 404
+        """
+        XCTAssertEqual(
+            LogNoiseFilter.filteredText(text),
+            """
+            PORT86_PROGRESS:6/6:installing fonts
+            curl: (22) The requested URL returned error: 404
+            """
+        )
+    }
+
+    func testErrorSummaryKeepsActionableLineAndCapsTraceNoise() {
+        let text = """
+        0104:trace:macdrv:macdrv_SetDesktopWindow 0x20020
+        0104:fixme:kernelbase:unrelated
+        curl: (22) The requested URL returned error: 404
+        """
+        XCTAssertEqual(
+            LogNoiseFilter.errorSummary(text),
+            "curl: (22) The requested URL returned error: 404"
+        )
+
+        let noisy = String(repeating: "trace line\n", count: 1_000)
+            + "fatal startup failure"
+        let summary = LogNoiseFilter.errorSummary(noisy, limit: 40)
+        XCTAssertLessThanOrEqual(summary.count, 40)
+        XCTAssertTrue(summary.hasSuffix("fatal startup failure"))
     }
 }

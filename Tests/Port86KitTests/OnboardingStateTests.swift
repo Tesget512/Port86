@@ -1,55 +1,68 @@
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct OnboardingStateTests {
-    @Test func loadingTakesPrecedence() {
-        #expect(
+final class OnboardingStateTests: XCTestCase {
+    func testLoadingTakesPrecedence() {
+        XCTAssertEqual(
             OnboardingState.derive(
                 loading: true,
                 engineCount: 0,
                 containerCount: 0
-            ) == .loading
+            ),
+            .loading
         )
     }
 
-    @Test func missingEngineRequiresEngineStep() {
-        #expect(
+    func testMissingEngineRequiresEngineStep() {
+        XCTAssertEqual(
             OnboardingState.derive(
                 loading: false,
                 engineCount: 0,
                 containerCount: 0
-            ) == .needsEngine
+            ),
+            .needsEngine
+        )
+        XCTAssertEqual(
+            OnboardingState.derive(
+                loading: false,
+                engineCount: 0,
+                containerCount: 1
+            ),
+            .needsEngine
         )
     }
 
-    @Test func missingContainerRequiresContainerStep() {
-        #expect(
+    func testMissingContainerRequiresContainerStep() {
+        XCTAssertEqual(
             OnboardingState.derive(
                 loading: false,
                 engineCount: 1,
                 containerCount: 0
-            ) == .needsContainer
+            ),
+            .needsContainer
         )
     }
 
-    @Test func readyWhenCoreResourcesExist() {
-        #expect(
+    func testReadyWhenCoreResourcesExist() {
+        XCTAssertEqual(
             OnboardingState.derive(
                 loading: false,
                 engineCount: 1,
                 containerCount: 1
-            ) == .ready
+            ),
+            .ready
         )
     }
 
-    @Test func failureIsRecoverableAndVisible() {
-        #expect(
+    func testFailureIsRecoverableAndVisible() {
+        XCTAssertEqual(
             OnboardingState.derive(
                 loading: false,
                 engineCount: 0,
                 containerCount: 0,
                 failure: "gptk-x86 missing"
-            ) == .failed("gptk-x86 missing")
+            ),
+            .failed("gptk-x86 missing")
         )
     }
 }

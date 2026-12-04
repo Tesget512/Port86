@@ -122,6 +122,7 @@ struct ClonePrefixSheet: View {
     @EnvironmentObject var l10n: L10n
     @Environment(\.dismiss) private var dismiss
     @State private var cloneName = ""
+    @State private var isCloning = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -132,21 +133,38 @@ struct ClonePrefixSheet: View {
                 .foregroundStyle(.secondary)
             TextField(l10n.t("新容器名称", "New Container Name"), text: $cloneName)
                 .textFieldStyle(.roundedBorder)
+                .disabled(isCloning)
+            if isCloning {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(l10n.t("正在通过 APFS 克隆容器…", "Cloning the container with APFS…"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             HStack {
                 Spacer()
                 Button(l10n.t("取消", "Cancel")) { dismiss() }
+                    .disabled(isCloning)
                 Button(l10n.t("克隆", "Clone")) {
+                    isCloning = true
+                    service.lastError = nil
                     Task {
-                        if await service.clonePrefix(
+                        let cloned = await service.clonePrefix(
                             sourcePath: sourcePrefix.path,
                             newName: cloneName
-                        ) {
+                        )
+                        isCloning = false
+                        if cloned {
                             dismiss()
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(cloneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(
+                    isCloning
+                        || cloneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
             }
         }
         .padding(18)

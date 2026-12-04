@@ -248,11 +248,10 @@ final class BackendService: ObservableObject {
     }
 
     var onboardingState: OnboardingState {
-        let bottleCount = bottlesResponse?.bottles.count ?? 0
         return OnboardingState.derive(
             loading: coreResourceLoading,
-            engineCount: max(detectedWineEngines.count, bottleCount > 0 ? 1 : 0),
-            containerCount: prefixes.count + bottleCount,
+            engineCount: detectedWineEngines.count,
+            containerCount: prefixes.count,
             failure: coreResourceFailure
         )
     }
@@ -442,12 +441,22 @@ final class BackendService: ObservableObject {
     func appendConsole(_ line: String) {
         if !line.isEmpty {
             consoleLog += line + (line.hasSuffix("\n") ? "" : "\n")
+            consoleLog = LogBuffer.clampedTail(
+                consoleLog,
+                limit: 65_536,
+                keeping: 49_152
+            )
         }
     }
 
     func appendLiveLog(_ text: String) {
         if !text.isEmpty {
             liveLog += text
+            liveLog = LogBuffer.clampedTail(
+                liveLog,
+                limit: 65_536,
+                keeping: 49_152
+            )
             inspectLogChunk(text)
         }
     }
@@ -456,6 +465,11 @@ final class BackendService: ObservableObject {
         guard !text.isEmpty else { return }
         if var session = appSessions[itemID] {
             session.log += text
+            session.log = LogBuffer.clampedTail(
+                session.log,
+                limit: 65_536,
+                keeping: 49_152
+            )
             appSessions[itemID] = session
         }
         appendLiveLog(text)
@@ -784,13 +798,13 @@ final class BackendService: ObservableObject {
                         DispatchQueue.main.async {
                             guard let self else { return }
                             let lines = t.components(separatedBy: .newlines)
-                            let visible = lines.filter {
+                            let visibleLines = lines.filter {
                                 !LogNoiseFilter.shouldSuppress(line: $0)
                             }
-                            if !visible.allSatisfy(\.isEmpty) {
-                                self.appendConsole(visible.joined(separator: "\n"))
+                            if !visibleLines.allSatisfy(\.isEmpty) {
+                                self.appendConsole(visibleLines.joined(separator: "\n"))
                             }
-                            for line in lines {
+                            for line in visibleLines {
                                 self.handleStreamingProgressLine(line)
                             }
                         }
@@ -825,9 +839,11 @@ final class BackendService: ObservableObject {
                 proc.waitUntilExit()
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
-                let remOut = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let remErr = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let done = capture.finish(remOut: remOut, remErr: remErr)
+                // A launcher such as Wine's start.exe can exit while its UI child
+                // keeps inherited pipe descriptors open. Do not wait for EOF.
+                try? outPipe.fileHandleForReading.close()
+                try? errPipe.fileHandleForReading.close()
+                let done = capture.finish(remOut: Data(), remErr: Data())
 
                 DispatchQueue.main.async {
                     self.activePrefixTaskProcess = nil
@@ -839,7 +855,7 @@ final class BackendService: ObservableObject {
                         } else if proc.terminationStatus == 0 {
                             self.operations.complete(id: operationID)
                         } else {
-                            let message = done.errStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let message = LogNoiseFilter.filteredText(done.errStr)
                             self.operations.fail(
                                 id: operationID,
                                 error: message.isEmpty ? "命令执行失败。" : message
@@ -974,7 +990,10 @@ final class BackendService: ObservableObject {
             )
         )
         if res.exitCode != 0 {
-            lastError = res.stderr.isEmpty ? res.stdout : res.stderr
+            let stderrSummary = LogNoiseFilter.errorSummary(res.stderr)
+            lastError = stderrSummary.isEmpty
+                ? LogNoiseFilter.errorSummary(res.stdout)
+                : stderrSummary
             return false
         }
         await refreshSteamStatus()
@@ -994,7 +1013,10 @@ final class BackendService: ObservableObject {
             ).arguments
         )
         if res.exitCode != 0 {
-            lastError = res.stderr.isEmpty ? res.stdout : res.stderr
+            let stderrSummary = LogNoiseFilter.errorSummary(res.stderr)
+            lastError = stderrSummary.isEmpty
+                ? LogNoiseFilter.errorSummary(res.stdout)
+                : stderrSummary
             return false
         }
         await refreshSteamStatus()
@@ -1023,7 +1045,10 @@ final class BackendService: ObservableObject {
             )
         )
         if res.exitCode != 0 {
-            lastError = res.stderr.isEmpty ? res.stdout : res.stderr
+            let stderrSummary = LogNoiseFilter.errorSummary(res.stderr)
+            lastError = stderrSummary.isEmpty
+                ? LogNoiseFilter.errorSummary(res.stdout)
+                : stderrSummary
             return false
         }
         await refreshSteamStatus()

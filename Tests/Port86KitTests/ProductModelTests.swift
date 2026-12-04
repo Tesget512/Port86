@@ -1,19 +1,28 @@
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct ProductModelTests {
-    @Test func stableProductIdentifiersDoNotDependOnRandomUUID() {
-        #expect(ProductID.steamClient == "steam:client")
-        #expect(ProductID.steamGame("570") == "steam:570")
-        #expect(ProductID.manual(path: "/tmp/Game/Game.exe") == "manual:/tmp/Game/Game.exe")
+final class ProductModelTests: XCTestCase {
+    func testStableProductIdentifiersDoNotDependOnRandomUUID() {
+        XCTAssertEqual(ProductID.steamClient, "steam:client")
+        XCTAssertEqual(ProductID.steamGame("570"), "steam:570")
+        XCTAssertEqual(
+            ProductID.manual(path: "/tmp/Game/Game.exe"),
+            "manual:/tmp/Game/Game.exe"
+        )
     }
 
-    @Test func containerIdentifiersSeparateWineAndBottles() {
-        #expect(ContainerID.wine("/tmp/Prefix").rawValue == "wine:/tmp/Prefix")
-        #expect(ContainerID.crossover("Steam").rawValue == "crossover:Steam")
+    func testContainerIdentifiersSeparateWineAndBottles() {
+        XCTAssertEqual(
+            ContainerID.wine("/tmp/Prefix").rawValue,
+            "wine:/tmp/Prefix"
+        )
+        XCTAssertEqual(
+            ContainerID.crossover("Steam").rawValue,
+            "crossover:Steam"
+        )
     }
 
-    @Test func containerRecordRetainsKindAndReadiness() {
+    func testContainerRecordRetainsKindAndReadiness() {
         let record = ContainerRecord(
             id: ContainerID.wine("/tmp/Prefix"),
             name: "DefaultApps",
@@ -22,8 +31,8 @@ import Testing
             ready: true,
             backend: .d3dmetal
         )
-        #expect(record.kind == .wine)
-        #expect(record.ready)
-        #expect(record.backend == .d3dmetal)
+        XCTAssertEqual(record.kind, .wine)
+        XCTAssertTrue(record.ready)
+        XCTAssertEqual(record.backend, .d3dmetal)
     }
 }

@@ -48,6 +48,12 @@ struct ContainersView: View {
         }
         .onChange(of: service.prefixes.map(\.path)) { _, _ in ensureSelection() }
         .onChange(of: service.bottlesResponse?.bottles.map(\.bottle)) { _, _ in ensureSelection() }
+        .onChange(of: service.selectedPrefixPath) { _, path in
+            guard service.prefixes.contains(where: { $0.path == path }) else {
+                return
+            }
+            selection = .wine(path)
+        }
         .onChange(of: service.requestedContainerID) { _, _ in applyRequestedContainer() }
         .onChange(of: selection) { _, _ in loadSelectedConfiguration() }
         .sheet(isPresented: $showCreatePrefix) {

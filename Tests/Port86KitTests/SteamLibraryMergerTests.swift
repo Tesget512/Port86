@@ -1,8 +1,8 @@
-import Testing
+import XCTest
 @testable import Port86Kit
 
-@Suite struct SteamLibraryMergerTests {
-    @Test func mergesNewGamesAndSkipsExistingAppID() {
+final class SteamLibraryMergerTests: XCTestCase {
+    func testMergesNewGamesAndSkipsExistingAppID() {
         let existing = [
             LibraryMergeRecord(appID: "100", name: "Existing", executablePath: "/old")
         ]
@@ -21,6 +21,6 @@ import Testing
             ),
         ]
         let result = SteamLibraryMerger.merge(existing: existing, incoming: incoming)
-        #expect(result.map(\.appID) == ["200"])
+        XCTAssertEqual(result.map(\.appID), ["200"])
     }
 }

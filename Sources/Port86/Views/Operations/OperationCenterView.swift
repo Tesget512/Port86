@@ -7,7 +7,7 @@ struct OperationCenterView: View {
     @EnvironmentObject var l10n: L10n
 
     private var visibleOperations: [OperationRecord] {
-        Array(center.operations.suffix(3).reversed())
+        Array(center.operations.suffix(2).reversed())
     }
 
     var body: some View {
