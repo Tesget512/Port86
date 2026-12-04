@@ -4,12 +4,19 @@ import Foundation
 public enum OperationKind: String, CaseIterable, Sendable {
     case containerInit
     case containerClone
+    case containerConfig
+    case runtimeRepair
+    case fontSetup
+    case appInstall
+    case refresh
     case steamInstall
     case steamLaunch
     case steamSync
+    case steamRepair
     case runtimeInstall
     case graphicsLayer
     case engineInstall
+    case cacheMaintenance
 }
 
 public enum OperationStatus: Equatable, Sendable {
@@ -28,6 +35,7 @@ public struct OperationRecord: Identifiable, Equatable, Sendable {
     public var progress: Double
     public var status: OperationStatus
     public var isCancellable: Bool
+    public var log: String
     public let startedAt: Date
 
     public init(
@@ -39,6 +47,7 @@ public struct OperationRecord: Identifiable, Equatable, Sendable {
         progress: Double = 0,
         status: OperationStatus = .running,
         isCancellable: Bool = false,
+        log: String = "",
         startedAt: Date = Date()
     ) {
         self.id = id
@@ -49,6 +58,7 @@ public struct OperationRecord: Identifiable, Equatable, Sendable {
         self.progress = min(1, max(0, progress))
         self.status = status
         self.isCancellable = isCancellable
+        self.log = log
         self.startedAt = startedAt
     }
 }
@@ -61,6 +71,10 @@ public final class OperationCenter: ObservableObject {
 
     public var active: [OperationRecord] {
         operations.filter { $0.status == .running }
+    }
+
+    public var mostRecentOperation: OperationRecord? {
+        operations.last
     }
 
     @discardableResult
@@ -89,15 +103,38 @@ public final class OperationCenter: ObservableObject {
         progress: Double? = nil
     ) {
         guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        guard operations[index].status == .running else { return }
         if let phase { operations[index].phase = phase }
         if let detail { operations[index].detail = detail }
         if let progress {
-            operations[index].progress = min(1, max(0, progress))
+            operations[index].progress = max(
+                operations[index].progress,
+                min(1, max(0, progress))
+            )
         }
+    }
+
+    public func appendLog(
+        id: UUID,
+        text: String,
+        limit: Int = 65_536,
+        keeping: Int = 49_152
+    ) {
+        guard !text.isEmpty,
+              let index = operations.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        operations[index].log += text.hasSuffix("\n") ? text : text + "\n"
+        operations[index].log = LogBuffer.clampedTail(
+            operations[index].log,
+            limit: limit,
+            keeping: keeping
+        )
     }
 
     public func complete(id: UUID) {
         guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        guard operations[index].status == .running else { return }
         operations[index].status = .completed
         operations[index].progress = 1
         operations[index].isCancellable = false
@@ -105,6 +142,7 @@ public final class OperationCenter: ObservableObject {
 
     public func fail(id: UUID, error: String) {
         guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        guard operations[index].status == .running else { return }
         operations[index].status = .failed(error)
         operations[index].detail = error
         operations[index].isCancellable = false
@@ -112,6 +150,7 @@ public final class OperationCenter: ObservableObject {
 
     public func cancel(id: UUID) {
         guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        guard operations[index].status == .running else { return }
         operations[index].status = .cancelled
         operations[index].isCancellable = false
     }

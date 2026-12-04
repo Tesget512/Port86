@@ -57,6 +57,11 @@ final class LogNoiseFilterTests: XCTestCase {
                 line: "curl: (22) The requested URL returned error: 404"
             )
         )
+        XCTAssertTrue(
+            LogNoiseFilter.shouldSuppress(
+                line: "Dload  Upload   Total   Spent    Left  Speed"
+            )
+        )
     }
 
     func testSuppressesWgetProgressButKeepsProgressProtocol() {
@@ -73,6 +78,24 @@ final class LogNoiseFilterTests: XCTestCase {
         XCTAssertFalse(
             LogNoiseFilter.shouldSuppress(
                 line: "PORT86_PROGRESS:3/6:winetricks: installing corefonts..."
+            )
+        )
+    }
+
+    func testSuppressesMoltenVKExtensionInventory() {
+        XCTAssertTrue(
+            LogNoiseFilter.shouldSuppress(
+                line: "The following 145 Vulkan extensions are supported:"
+            )
+        )
+        XCTAssertTrue(
+            LogNoiseFilter.shouldSuppress(
+                line: "\tVK_KHR_swapchain v70"
+            )
+        )
+        XCTAssertFalse(
+            LogNoiseFilter.shouldSuppress(
+                line: "[mvk-info] GPU device:"
             )
         )
     }
@@ -108,5 +131,23 @@ final class LogNoiseFilterTests: XCTestCase {
         let summary = LogNoiseFilter.errorSummary(noisy, limit: 40)
         XCTAssertLessThanOrEqual(summary.count, 40)
         XCTAssertTrue(summary.hasSuffix("fatal startup failure"))
+    }
+
+    func testOnlyActionableDiagnosticsBecomeOperationDetail() {
+        XCTAssertFalse(
+            LogNoiseFilter.isActionableDiagnostic(
+                line: "0130:fixme:service:scmdatabase Auto-start service failed"
+            )
+        )
+        XCTAssertFalse(
+            LogNoiseFilter.isActionableDiagnostic(
+                line: "Executing cd /Users/test/Library/Application Support/Port86"
+            )
+        )
+        XCTAssertTrue(
+            LogNoiseFilter.isActionableDiagnostic(
+                line: "winetricks: error: failed to download corefonts"
+            )
+        )
     }
 }

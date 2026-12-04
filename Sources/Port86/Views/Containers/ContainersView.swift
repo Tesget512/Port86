@@ -12,7 +12,6 @@ struct ContainersView: View {
     @State private var showCreatePrefix = false
     @State private var showClonePrefix = false
     @State private var showDeletePrefix = false
-    @State private var showConsole = false
     @State private var advancedExpanded = false
     @State private var selectedWinver: PrefixWinverOption = .win10
     @State private var selectedDPI = 96
@@ -186,30 +185,42 @@ struct ContainersView: View {
                         subtitle: prefix.path,
                         ready: prefix.initialized
                     )
-                    Text(l10n.t(
-                        "\(store.items.filter { $0.runnerMode == .customWine && $0.winePrefix == prefix.path }.count) 个库条目关联此容器",
-                        "\(store.items.filter { $0.runnerMode == .customWine && $0.winePrefix == prefix.path }.count) library items use this container"
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    linkedItemsSection(
+                        store.items.filter {
+                            $0.runnerMode == .customWine
+                                && $0.winePrefix == prefix.path
+                        }
+                    )
 
                     HStack(spacing: 8) {
                         Button(l10n.t("打开 C 盘", "Open C: Drive")) {
                             service.revealInFinder(path: prefix.path + "/drive_c")
                         }
-                        Button(l10n.t("终端", "Terminal")) {
-                            showConsole = true
+                        Button(l10n.t("在终端中打开", "Open in Terminal")) {
                             Task {
                                 await service.launchPrefixTool(
                                     prefixPath: prefix.path,
                                     wineRoot: prefix.wineRoot,
                                     crossoverBottle: nil,
-                                    tool: "cmd"
+                                    tool: "terminal"
                                 )
                             }
                         }
+                        Menu(l10n.t("Windows 工具", "Windows Tools")) {
+                            Button("winecfg") {
+                                launchTool("winecfg", prefix: prefix, bottle: nil)
+                            }
+                            Button("regedit") {
+                                launchTool("regedit", prefix: prefix, bottle: nil)
+                            }
+                            Button("taskmgr") {
+                                launchTool("taskmgr", prefix: prefix, bottle: nil)
+                            }
+                            Button("uninstaller") {
+                                launchTool("uninstaller", prefix: prefix, bottle: nil)
+                            }
+                        }
                         Button(l10n.t("修复运行库", "Repair Runtimes")) {
-                            showConsole = true
                             Task {
                                 _ = await service.runWinetricks(
                                     prefixPath: prefix.path,
@@ -246,6 +257,8 @@ struct ContainersView: View {
                         }
                     }
 
+                    fontStatusSection(prefix)
+
                     DisclosureGroup(isExpanded: $advancedExpanded) {
                         wineAdvanced(prefix)
                             .padding(.top, 12)
@@ -260,11 +273,6 @@ struct ContainersView: View {
                 .padding(18)
             }
 
-            if showConsole {
-                Divider()
-                consolePane
-                    .frame(height: 140)
-            }
         }
     }
 
@@ -337,49 +345,6 @@ struct ContainersView: View {
                 .padding(6)
             }
 
-            GroupBox(l10n.t("字体", "Fonts")) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Picker("", selection: $selectedFontSmooth) {
-                            ForEach(FontSmoothMode.allCases) { mode in
-                                Text(l10n.t(mode.labelZh, mode.labelEn)).tag(mode)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 130)
-                        Button(l10n.t("应用开源中/日文字库", "Apply Chinese/Japanese Fonts")) {
-                            Task {
-                                _ = await service.applyCJKFonts(
-                                    prefixPath: prefix.path,
-                                    wineRoot: prefix.wineRoot,
-                                    crossoverBottle: nil,
-                                    mode: "noto",
-                                    smooth: selectedFontSmooth.rawValue,
-                                    dpi: selectedDPI
-                                )
-                            }
-                        }
-                        Button(l10n.t("导入 Windows 字体", "Import Windows Fonts")) {
-                            importWindowsFonts(for: prefix)
-                        }
-                        Button(l10n.t("清除映射", "Clear Mappings")) {
-                            Task {
-                                _ = await service.applyCJKFonts(
-                                    prefixPath: prefix.path,
-                                    wineRoot: prefix.wineRoot,
-                                    crossoverBottle: nil,
-                                    mode: "reset",
-                                    smooth: selectedFontSmooth.rawValue
-                                )
-                            }
-                        }
-                        Spacer()
-                    }
-                    .controlSize(.small)
-                }
-                .padding(6)
-            }
-
             GroupBox(l10n.t("盘符", "Drive Mappings")) {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(prefix.drives) { drive in
@@ -417,7 +382,87 @@ struct ContainersView: View {
                 .padding(6)
             }
 
-            GroupBox(l10n.t("DLL 覆写与 Winetricks", "DLL Overrides & Winetricks")) {
+            GroupBox(l10n.t("运行库与组件", "Runtimes & Components")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.adaptive(minimum: 150), spacing: 8)
+                        ],
+                        alignment: .leading,
+                        spacing: 6
+                    ) {
+                        ForEach(commonRuntimeVerbs, id: \.self) { verb in
+                            let installed = prefix.winetricksApplied.contains(verb)
+                            Button {
+                                Task {
+                                    _ = await service.runWinetricks(
+                                        prefixPath: prefix.path,
+                                        wineRoot: prefix.wineRoot,
+                                        preset: nil,
+                                        verbs: [verb]
+                                    )
+                                }
+                            } label: {
+                                Label(
+                                    verb,
+                                    systemImage: installed
+                                        ? "checkmark.circle.fill"
+                                        : "circle"
+                                )
+                                .font(.caption)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(installed ? .green : .secondary)
+                        }
+                    }
+                    HStack {
+                        Button(l10n.t("一键修复基础运行库", "Repair Base Runtimes")) {
+                            Task {
+                                _ = await service.runWinetricks(
+                                    prefixPath: prefix.path,
+                                    wineRoot: prefix.wineRoot,
+                                    preset: "app",
+                                    verbs: []
+                                )
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Spacer()
+                    }
+                    DisclosureGroup(l10n.t("手动 Winetricks verbs", "Manual Winetricks Verbs")) {
+                        HStack {
+                            TextField(
+                                l10n.t("逗号分隔的 verbs", "Comma-separated verbs"),
+                                text: $selectedVerbs
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption.monospaced())
+                            Button(l10n.t("安装", "Install")) {
+                                let verbs = selectedVerbs
+                                    .split(separator: ",")
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .filter { !$0.isEmpty }
+                                Task {
+                                    _ = await service.runWinetricks(
+                                        prefixPath: prefix.path,
+                                        wineRoot: prefix.wineRoot,
+                                        preset: nil,
+                                        verbs: verbs
+                                    )
+                                }
+                            }
+                            .disabled(selectedVerbs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.caption)
+                }
+                .controlSize(.small)
+                .padding(6)
+            }
+
+            GroupBox(l10n.t("DLL 覆写", "DLL Overrides")) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         TextField("d3dcompiler_47=n,b; winmm=native,builtin", text: $dllOverrides)
@@ -433,29 +478,6 @@ struct ContainersView: View {
                             }
                         }
                         .disabled(dllOverrides.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                    HStack {
-                        TextField(
-                            l10n.t("逗号分隔的 Winetricks verbs", "Comma-separated Winetricks verbs"),
-                            text: $selectedVerbs
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .font(.caption.monospaced())
-                        Button(l10n.t("安装所选运行库", "Install Selected Verbs")) {
-                            let verbs = selectedVerbs
-                                .split(separator: ",")
-                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                .filter { !$0.isEmpty }
-                            Task {
-                                _ = await service.runWinetricks(
-                                    prefixPath: prefix.path,
-                                    wineRoot: prefix.wineRoot,
-                                    preset: nil,
-                                    verbs: verbs
-                                )
-                            }
-                        }
-                        .disabled(selectedVerbs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
                 .controlSize(.small)
@@ -504,15 +526,25 @@ struct ContainersView: View {
                         BadgeChip(text: l10n.t("校验异常", "Checksum Mismatch"), tint: .red)
                     }
                 }
-                Text(l10n.t(
-                    "\(store.items.filter { $0.runnerMode == .crossoverBottle && $0.selectedBottle == bottle.bottle }.count) 个库条目关联此容器",
-                    "\(store.items.filter { $0.runnerMode == .crossoverBottle && $0.selectedBottle == bottle.bottle }.count) library items use this container"
-                ))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                linkedItemsSection(
+                    store.items.filter {
+                        $0.runnerMode == .crossoverBottle
+                            && $0.selectedBottle == bottle.bottle
+                    }
+                )
                 HStack {
                     Button(l10n.t("打开容器", "Open Container")) {
                         service.revealInFinder(path: bottle.bottlePath)
+                    }
+                    Button(l10n.t("在终端中打开", "Open in Terminal")) {
+                        Task {
+                            await service.launchPrefixTool(
+                                prefixPath: nil,
+                                wineRoot: nil,
+                                crossoverBottle: bottle.bottle,
+                                tool: "terminal"
+                            )
+                        }
                     }
                     if let overlay = bottle.cxRoot {
                         Button(l10n.t("打开叠加层", "Open Overlay")) {
@@ -603,28 +635,169 @@ struct ContainersView: View {
         }
     }
 
-    private var consolePane: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(l10n.t("命令输出", "Command Output"))
-                    .font(.caption.bold())
-                Spacer()
-                Button(l10n.t("清空", "Clear")) {
-                    service.consoleLog = ""
-                }
-                .buttonStyle(.borderless)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
-            ScrollView {
-                Text(service.consoleLog.isEmpty ? l10n.t("就绪。", "Ready.") : service.consoleLog)
-                    .font(.system(.caption2, design: .monospaced))
-                    .textSelection(.enabled)
+    @ViewBuilder
+    private func linkedItemsSection(_ items: [LibraryItem]) -> some View {
+        GroupBox(l10n.t("关联应用 (\(items.count))", "Linked Apps (\(items.count))")) {
+            if items.isEmpty {
+                Text(l10n.t("此容器暂无关联应用。", "No apps use this container yet."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+                    .padding(6)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(items) { item in
+                        HStack(spacing: 8) {
+                            Image(systemName: item.category == .game ? "gamecontroller.fill" : "macwindow")
+                                .foregroundStyle(item.category == .game ? Color.indigo : Color.teal)
+                            Text(item.title)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            Spacer()
+                            if service.isItemRunning(item.id) {
+                                Button(l10n.t("停止", "Stop"), role: .destructive) {
+                                    Task { await service.forceStopLibraryItem(item) }
+                                }
+                            } else {
+                                Button(l10n.t("启动", "Launch")) {
+                                    service.launchLibraryItem(item, store: store)
+                                }
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .padding(6)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+    }
+
+    private func fontStatusSection(_ prefix: PrefixSummary) -> some View {
+        let custom = Set(prefix.customFonts)
+        let builtin = prefix.cjkFontsFiles.filter { !custom.contains($0) }
+        let inventory = ContainerFontInventory(
+            mode: prefix.fontMode,
+            smooth: prefix.fontSmooth,
+            builtinFiles: builtin,
+            customFiles: prefix.customFonts
+        )
+        let statusText: String
+        if inventory.usesOpenSourceCJK {
+            statusText = l10n.t(
+                "已启用开源中/日文 TrueType 字库（霞鹜新晰黑）",
+                "Open-Source Chinese/Japanese TrueType fonts enabled"
+            )
+        } else if inventory.usesWindowsNativeFonts {
+            statusText = l10n.t("Windows 原生字体模式", "Windows Native Font Mode")
+        } else {
+            statusText = l10n.t("字体状态待确认", "Font status needs review")
+        }
+
+        return GroupBox(l10n.t("中/日文字库", "Chinese/Japanese Fonts")) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 9) {
+                    Circle()
+                        .fill(inventory.usesOpenSourceCJK ? Color.green : Color.secondary)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(statusText)
+                            .font(.subheadline.weight(.medium))
+                        Text(l10n.t(
+                            "平滑：\(inventory.smooth.uppercased()) · 内置 \(inventory.builtinCount) · 其他 \(inventory.customCount)",
+                            "Smoothing: \(inventory.smooth.uppercased()) · Built-in \(inventory.builtinCount) · Other \(inventory.customCount)"
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                HStack(spacing: 8) {
+                    Picker("", selection: $selectedFontSmooth) {
+                        ForEach(FontSmoothMode.allCases) { mode in
+                            Text(l10n.t(mode.labelZh, mode.labelEn)).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 130)
+                    Button(l10n.t("应用开源字库", "Apply Open-Source Fonts")) {
+                        Task {
+                            _ = await service.applyCJKFonts(
+                                prefixPath: prefix.path,
+                                wineRoot: prefix.wineRoot,
+                                crossoverBottle: nil,
+                                mode: "noto",
+                                smooth: selectedFontSmooth.rawValue,
+                                dpi: selectedDPI
+                            )
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button(l10n.t("导入 Windows 字体…", "Import Windows Fonts…")) {
+                        importWindowsFonts(for: prefix)
+                    }
+                    Button(l10n.t("恢复默认", "Reset")) {
+                        Task {
+                            _ = await service.applyCJKFonts(
+                                prefixPath: prefix.path,
+                                wineRoot: prefix.wineRoot,
+                                crossoverBottle: nil,
+                                mode: "reset",
+                                smooth: selectedFontSmooth.rawValue
+                            )
+                        }
+                    }
+                    Spacer()
+                }
+                .controlSize(.small)
+
+                if !prefix.cjkFontsFiles.isEmpty || !prefix.customFonts.isEmpty {
+                    DisclosureGroup(
+                        l10n.t(
+                            "查看已安装字体（\(prefix.cjkFontsFiles.count + prefix.customFonts.count)）",
+                            "Installed fonts (\(prefix.cjkFontsFiles.count + prefix.customFonts.count))"
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(Set(prefix.cjkFontsFiles + prefix.customFonts)).sorted(), id: \.self) { file in
+                                Text(file)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(.caption)
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private func launchTool(
+        _ tool: String,
+        prefix: PrefixSummary?,
+        bottle: BottleInfo?
+    ) {
+        Task {
+            await service.launchPrefixTool(
+                prefixPath: prefix?.path,
+                wineRoot: prefix?.wineRoot,
+                crossoverBottle: bottle?.bottle,
+                tool: tool
+            )
+        }
+    }
+
+    private var commonRuntimeVerbs: [String] {
+        [
+            "corefonts",
+            "vcrun2022",
+            "d3dcompiler_47",
+            "d3dcompiler_43",
+            "d3dx11_43",
+            "faudio",
+        ]
     }
 
     private func containerGroupTitle(_ title: String) -> some View {

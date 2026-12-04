@@ -10,13 +10,6 @@ struct EngineSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(l10n.t("Wine 引擎", "Wine Engines"))
-                            .font(.title3.bold())
-                        Text(l10n.t("全局可复用的 standalone Wine 安装", "Shared standalone Wine installations"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                     Spacer()
                     Button {
                         importLocalEngine()

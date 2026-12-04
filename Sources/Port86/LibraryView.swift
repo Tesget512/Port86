@@ -36,7 +36,7 @@ struct LibraryView: View {
         var products = store.items
         if let steamProduct = service.steamProductItem,
            !products.contains(where: { $0.resolvedProductID == steamProduct.resolvedProductID }) {
-            products.insert(steamProduct, at: 0)
+            products.append(steamProduct)
         }
         return products
     }
@@ -237,7 +237,20 @@ struct LibraryView: View {
             Button {
                 showLiveLog.toggle()
             } label: {
-                Image(systemName: showLiveLog ? "terminal.fill" : "terminal")
+                Label(
+                    showLiveLog
+                        ? l10n.t("收起日志", "Hide Logs")
+                        : l10n.t("运行日志", "Logs"),
+                    systemImage: showLiveLog ? "terminal.fill" : "terminal"
+                )
+                .overlay(alignment: .topTrailing) {
+                    if service.runningSessionCount > 0 {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 6, height: 6)
+                            .offset(x: 3, y: -3)
+                    }
+                }
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
@@ -249,7 +262,7 @@ struct LibraryView: View {
                 }))
                 Task { await service.refreshAll(extraPrefixes: extra) }
             } label: {
-                Image(systemName: "arrow.clockwise")
+                Label(l10n.t("刷新", "Refresh"), systemImage: "arrow.clockwise")
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
@@ -329,331 +342,31 @@ struct LibraryView: View {
             ScrollView {
                 LazyVGrid(columns: gridColumns, spacing: 12) {
                     ForEach(filteredItems) { item in
-                        gridCard(item)
+                        LibraryItemCard(
+                            service: service,
+                            store: store,
+                            item: item,
+                            onEdit: { editingItem = item },
+                            onShowLog: {
+                                service.activeLogFilterID = item.id
+                                showLiveLog = true
+                            },
+                            onLaunch: {
+                                showLiveLog = true
+                                if item.isSteamProduct {
+                                    Task {
+                                        _ = await service.launchManagedSteam(
+                                            language: l10n.language.steamLanguage
+                                        )
+                                    }
+                                } else {
+                                    service.launchLibraryItem(item, store: store)
+                                }
+                            }
+                        )
                     }
                 }
                 .padding(14)
-            }
-        }
-    }
-
-    private func itemIconView(_ item: LibraryItem, size: CGFloat) -> some View {
-        Group {
-            if !item.iconPath.isEmpty, let img = NSImage(contentsOfFile: item.iconPath) {
-                Image(nsImage: img)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill((item.category == .game ? Color.indigo : Color.teal).opacity(0.18))
-                    Image(systemName: item.category == .game ? "gamecontroller.fill" : "macwindow")
-                        .font(.system(size: size * 0.45))
-                        .foregroundStyle(item.category == .game ? Color.indigo : Color.teal)
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func containerLabel(_ item: LibraryItem) -> String {
-        switch item.runnerMode {
-        case .crossoverBottle:
-            return item.selectedBottle.isEmpty ? "CrossOver" : "CrossOver: \(item.selectedBottle)"
-        case .customWine:
-            let pName = URL(fileURLWithPath: item.winePrefix).lastPathComponent
-            return pName.isEmpty ? "Wine Prefix" : "Wine: \(pName)"
-        }
-    }
-
-    private func localeShortBadge(_ code: String) -> String {
-        switch code {
-        case "zh_CN.UTF-8": return "简中"
-        case "ja_JP.UTF-8": return "日本語"
-        case "zh_TW.UTF-8": return "繁中"
-        case "en_US.UTF-8": return "EN"
-        default: return code
-        }
-    }
-
-    private func gridCard(_ item: LibraryItem) -> some View {
-        let isRunningThis = service.isItemRunning(item.id)
-        let issue = service.itemHealthIssue(item)
-        let backendResolution = service.backendResolution(for: item)
-        let backendNeedsAttention = backendResolution.warning != nil
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                itemIconView(item, size: 44)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    HStack(spacing: 5) {
-                        if let issue {
-                            BadgeChip(text: issue.badgeText(l10n), tint: .red)
-                        }
-                        if item.isSteamProduct, service.steamStatus?.proxyInstalled == true {
-                            BadgeChip(text: l10n.t("兼容层就绪", "Compatibility Ready"), tint: .green)
-                        }
-                        if backendNeedsAttention && !item.isSteamProduct {
-                            BadgeChip(text: l10n.t("后端需调整", "Backend Needs Attention"), tint: .red)
-                        }
-                        BadgeChip(
-                            text: item.category.title(l10n),
-                            tint: item.category == .game ? .indigo : .teal
-                        )
-                        BadgeChip(
-                            text: item.graphicsBackend.title(l10n),
-                            tint: backendTint(item.graphicsBackend)
-                        )
-                        if !item.locale.isEmpty {
-                            BadgeChip(text: localeShortBadge(item.locale), tint: .blue)
-                        }
-                    }
-                    Button {
-                        service.requestedContainerID = item.resolvedContainerID
-                        service.requestedTab = .containers
-                    } label: {
-                        Text(containerLabel(item))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer(minLength: 0)
-            }
-
-            Text(item.exePath)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            HStack(spacing: 6) {
-                if item.isSteamProduct {
-                    Button {
-                        showLiveLog = true
-                        Task {
-                            _ = await service.launchManagedSteam(
-                                language: l10n.language.steamLanguage
-                            )
-                        }
-                    } label: {
-                        Label(l10n.t("启动", "Launch"), systemImage: "play.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(service.isSteamBusy)
-
-                    Button {
-                        Task { _ = await service.syncSteamLibrary(into: store) }
-                    } label: {
-                        Label(l10n.t("同步", "Sync"), systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .controlSize(.small)
-                    .disabled(service.isSteamBusy)
-                } else if isRunningThis {
-                    Button(role: .destructive) {
-                        Task { await service.forceStopLibraryItem(item) }
-                    } label: {
-                        Label(l10n.t("强制停止", "Force Stop"), systemImage: "stop.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                } else if issue != nil {
-                    Button {
-                        editingItem = item
-                    } label: {
-                        Label(l10n.t("重新定位…", "Relocate…"), systemImage: "folder.badge.questionmark")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    Button(role: .destructive) {
-                        store.delete(id: item.id)
-                    } label: {
-                        Label(l10n.t("移除", "Remove"), systemImage: "trash")
-                    }
-                    .controlSize(.small)
-                } else if backendNeedsAttention {
-                    Button {
-                        editingItem = item
-                    } label: {
-                        Label(l10n.t("调整后端", "Fix Backend"), systemImage: "exclamationmark.triangle")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                } else {
-                    Button {
-                        showLiveLog = true
-                        service.launchLibraryItem(item, store: store)
-                    } label: {
-                        Label(l10n.t("启动", "Launch"), systemImage: "play.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-
-                Spacer(minLength: 4)
-
-                if !item.isSteamProduct {
-                    Button {
-                        editingItem = item
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help(l10n.t("编辑配置 (区域 / DLL覆写 / 虚拟桌面)", "Edit Settings (Locale / DLL Overrides / Virtual Desktop)"))
-                }
-
-                Button {
-                    service.revealItemDirectory(item)
-                } label: {
-                    Image(systemName: "folder")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(l10n.t("打开目录", "Reveal Directory"))
-
-                Button {
-                    showLiveLog = true
-                } label: {
-                    Image(systemName: "terminal")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(l10n.t("实时日志", "Live Log"))
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(isRunningThis ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .contextMenu {
-            itemContextMenu(item)
-        }
-    }
-
-    @ViewBuilder
-    private func itemContextMenu(_ item: LibraryItem) -> some View {
-        let isRunningThis = service.isItemRunning(item.id)
-        if item.isSteamProduct {
-            Button(l10n.t("启动 Steam", "Launch Steam")) {
-                showLiveLog = true
-                Task {
-                    _ = await service.launchManagedSteam(
-                        language: l10n.language.steamLanguage
-                    )
-                }
-            }
-            Button(l10n.t("同步 Steam 游戏", "Sync Steam Games")) {
-                Task { _ = await service.syncSteamLibrary(into: store) }
-            }
-            Button(l10n.t("打开 Steam 容器", "Open Steam Container")) {
-                service.requestedContainerID = item.resolvedContainerID
-                service.requestedTab = .containers
-            }
-            Button(l10n.t("在 Finder 中打开目录", "Open Folder in Finder")) {
-                service.revealItemDirectory(item)
-            }
-        } else {
-            Button(l10n.t("启动", "Launch")) {
-                showLiveLog = true
-                service.launchLibraryItem(item, store: store)
-            }
-            .disabled(isRunningThis)
-            if isRunningThis {
-                Button(l10n.t("停止此应用", "Stop This App")) {
-                    Task { await service.forceStopLibraryItem(item, killWineserver: false) }
-                }
-            }
-            Button(l10n.t("强制结束容器进程 (Kill Wineserver)", "Force Kill Wineserver")) {
-                Task { await service.forceStopLibraryItem(item, killWineserver: true) }
-            }
-            Menu(l10n.t("切换图形渲染层", "Switch Graphics Layer")) {
-                ForEach(service.backendResolution(for: item).allowed, id: \.rawValue) { kind in
-                    if let backend = GraphicsBackend(rawValue: kind.rawValue) {
-                        Button((item.graphicsBackend == backend ? "✓ " : "") + backend.title(l10n)) {
-                            var updated = item
-                            updated.graphicsBackend = backend
-                            store.update(updated)
-                        }
-                    }
-                }
-            }
-            Menu(l10n.t("切换运行区域 (Locale)", "Switch Locale")) {
-                ForEach(AppLocaleOption.all) { opt in
-                    Button((item.locale == opt.code ? "✓ " : "") + l10n.t(opt.labelZh, opt.labelEn)) {
-                        var updated = item
-                        updated.locale = opt.code
-                        store.update(updated)
-                    }
-                }
-            }
-            Menu(l10n.t("字体方案 / 修复乱码", "Font Setup & Missing-Glyph Fix")) {
-                Button(l10n.t("开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑（推荐）", "Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing (Recommended)")) {
-                    showLiveLog = true
-                    Task {
-                        if item.runnerMode == .crossoverBottle {
-                            _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "noto", smooth: "rgb")
-                        } else {
-                            _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "noto", smooth: "rgb")
-                        }
-                    }
-                }
-                Button(l10n.t("清空字体映射（原版字体模式）", "Clear Overrides (Windows Native Font Mode)")) {
-                    Task {
-                        if item.runnerMode == .crossoverBottle {
-                            _ = await service.applyCJKFonts(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "reset", smooth: "rgb")
-                        } else {
-                            _ = await service.applyCJKFonts(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "reset", smooth: "rgb")
-                        }
-                    }
-                }
-                Button(l10n.t("开启 RGB 字体抗锯齿平滑", "Enable RGB Font Smoothing")) {
-                    Task {
-                        if item.runnerMode == .crossoverBottle {
-                            _ = await service.applyFontSmooth(prefixPath: nil, wineRoot: nil, crossoverBottle: item.selectedBottle, mode: "rgb")
-                        } else {
-                            _ = await service.applyFontSmooth(prefixPath: item.winePrefix, wineRoot: item.wineRoot, crossoverBottle: nil, mode: "rgb")
-                        }
-                    }
-                }
-                if item.runnerMode == .customWine && !item.winePrefix.isEmpty {
-                    Divider()
-                    Button(l10n.t("Winetricks 兜底：安装 fakechinese", "Winetricks: fakechinese")) {
-                        showLiveLog = true
-                        Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["fakechinese"]) }
-                    }
-                    Button(l10n.t("Winetricks 兜底：安装 cjkfonts（韩文方案）", "Winetricks: cjkfonts (Korean Option)")) {
-                        showLiveLog = true
-                        Task { _ = await service.runWinetricks(prefixPath: item.winePrefix, wineRoot: item.wineRoot, preset: nil, verbs: ["cjkfonts"]) }
-                    }
-                }
-            }
-            Divider()
-            Button(l10n.t("编辑配置…", "Edit Settings…")) { editingItem = item }
-            Button(l10n.t("复制配置", "Duplicate Config")) {
-                if let copy = store.duplicate(id: item.id) {
-                    editingItem = copy
-                }
-            }
-            Button(l10n.t("导出为 .app 快捷方式…", "Export as macOS .app Shortcut…")) {
-                promptAndExportAppShortcut(for: item, service: service, l10n: l10n)
-            }
-            Button(l10n.t("在 Finder 中打开目录", "Open Folder in Finder")) { service.revealItemDirectory(item) }
-            Divider()
-            Button(l10n.t("从库中移除", "Remove from Library"), role: .destructive) {
-                store.delete(id: item.id)
             }
         }
     }
@@ -846,12 +559,4 @@ struct LibraryView: View {
         .background(Color(nsColor: .textBackgroundColor))
     }
 
-    private func backendTint(_ backend: GraphicsBackend) -> Color {
-        switch backend {
-        case .d3dmetal: return .orange
-        case .dxvk: return .purple
-        case .dxmt: return .mint
-        case .wineNative: return .secondary
-        }
-    }
 }

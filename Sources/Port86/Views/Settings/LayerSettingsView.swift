@@ -12,13 +12,6 @@ struct LayerSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(l10n.t("图形转译层", "Graphics Layers"))
-                            .font(.title3.bold())
-                        Text(l10n.t("全局安装与版本管理", "Global installation and version management"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                     Spacer()
                     Button {
                         Task {

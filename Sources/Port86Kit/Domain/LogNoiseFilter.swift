@@ -17,6 +17,23 @@ public enum LogNoiseFilter {
             && (normalized.contains("dload") || normalized.contains("% xferd")) {
             return true
         }
+        if normalized.contains("dload")
+            && normalized.contains("upload")
+            && normalized.contains("total") {
+            return true
+        }
+        if normalized.hasPrefix("the following ")
+            && normalized.contains("vulkan extensions are supported") {
+            return true
+        }
+        if normalized.hasPrefix("vk_") {
+            let fields = normalized.split(whereSeparator: \.isWhitespace)
+            if fields.count == 2,
+               fields[1].first == "v",
+               fields[1].dropFirst().allSatisfy(\.isNumber) {
+                return true
+            }
+        }
 
         let fields = trimmed.split(whereSeparator: \.isWhitespace)
         if fields.count >= 8,
@@ -40,6 +57,19 @@ public enum LogNoiseFilter {
             .filter { !shouldSuppress(line: $0) }
             .joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func isActionableDiagnostic(line: String) -> Bool {
+        let normalized = line.lowercased()
+        if normalized.contains("fixme:") || normalized.contains("trace:") {
+            return false
+        }
+        return normalized.contains("error")
+            || normalized.contains("failed")
+            || normalized.contains("failure")
+            || normalized.contains("denied")
+            || normalized.contains("timeout")
+            || normalized.contains("not found")
     }
 
     public static func errorSummary(_ text: String, limit: Int = 1_200) -> String {

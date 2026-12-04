@@ -5,6 +5,7 @@ struct OperationCenterView: View {
     @ObservedObject var center: OperationCenter
     let onCancel: (UUID) -> Void
     @EnvironmentObject var l10n: L10n
+    @State private var expandedLogID: UUID?
 
     private var visibleOperations: [OperationRecord] {
         Array(center.operations.suffix(2).reversed())
@@ -61,6 +62,33 @@ struct OperationCenterView: View {
                         .foregroundStyle(statusColor(operation.status))
                         .lineLimit(1)
                 }
+
+                if expandedLogID == operation.id, !operation.log.isEmpty {
+                    ScrollView {
+                        Text(operation.log)
+                            .font(.system(.caption2, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 120)
+                    .padding(6)
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+
+            if !operation.log.isEmpty {
+                Button {
+                    expandedLogID = expandedLogID == operation.id ? nil : operation.id
+                } label: {
+                    Image(
+                        systemName: expandedLogID == operation.id
+                            ? "chevron.up"
+                            : "doc.text.magnifyingglass"
+                    )
+                }
+                .buttonStyle(.borderless)
+                .help(l10n.t("查看日志", "View Log"))
             }
 
             if operation.isCancellable, case .running = operation.status {

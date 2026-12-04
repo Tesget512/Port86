@@ -506,9 +506,9 @@ struct InstallExecutableSheet: View {
             if service.isInstallingApp {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(service.prefixTaskStatus.isEmpty
+                    Text((service.activeOperation?.phase ?? "").isEmpty
                          ? l10n.t("安装器运行中；若主界面已开启或子进程卡在运行库，可随时使用下方控制：", "Installer running; use controls below if done or stuck on a redistributable:")
-                         : service.prefixTaskStatus)
+                         : (service.activeOperation?.phase ?? ""))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -554,8 +554,8 @@ struct InstallExecutableSheet: View {
                 HStack {
                     if service.isBusy {
                         ProgressView().controlSize(.small)
-                        if !service.prefixTaskStatus.isEmpty {
-                            Text(service.prefixTaskStatus)
+                        if let phase = service.activeOperation?.phase, !phase.isEmpty {
+                            Text(phase)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -589,7 +589,7 @@ struct InstallExecutableSheet: View {
     }
 
     private func completeAndScanNow() async {
-        await service.cancelActiveInstaller(killPrefix: false)
+        service.finishActiveInstaller()
         if let res = await service.scanInstallNow(
             prefixPath: mode == .customWine ? effectivePrefixPath : nil,
             crossoverBottle: mode == .crossoverBottle ? selectedBottle : nil
@@ -951,8 +951,8 @@ struct ImportFolderSheet: View {
                                 .disabled(isScanning || !canLink)
                                 if isScanning || service.isBusy {
                                     ProgressView().controlSize(.small)
-                                    if !service.prefixTaskStatus.isEmpty {
-                                        Text(service.prefixTaskStatus).font(.caption2).foregroundStyle(.secondary)
+                                    if let phase = service.activeOperation?.phase, !phase.isEmpty {
+                                        Text(phase).font(.caption2).foregroundStyle(.secondary)
                                     }
                                 }
                                 Spacer()
@@ -1132,6 +1132,14 @@ struct ImportFolderSheet: View {
     }
 }
 
+private enum LibraryItemConfigTab: String, CaseIterable, Identifiable {
+    case general
+    case runner
+    case advanced
+
+    var id: String { rawValue }
+}
+
 struct EditLibraryItemSheet: View {
     @ObservedObject var service: BackendService
     @ObservedObject var store: LibraryStore
@@ -1143,6 +1151,8 @@ struct EditLibraryItemSheet: View {
     @State private var newEnvVal: String = ""
     @State private var newDllName: String = ""
     @State private var newDllMode: String = "n,b"
+    @State private var selectedTab: LibraryItemConfigTab = .general
+    @State private var showDebugOptions = false
 
     init(service: BackendService, store: LibraryStore, item: LibraryItem) {
         self.service = service
@@ -1155,6 +1165,15 @@ struct EditLibraryItemSheet: View {
             HStack {
                 Label(l10n.t("编辑程序配置：\(draft.title)", "Configure: \(draft.title)"), systemImage: "slider.horizontal.3")
                     .font(.headline)
+                    .lineLimit(1)
+                Picker("", selection: $selectedTab) {
+                    Text(l10n.t("通用", "General")).tag(LibraryItemConfigTab.general)
+                    Text(l10n.t("运行器与图形", "Runner & Graphics")).tag(LibraryItemConfigTab.runner)
+                    Text(l10n.t("高级", "Advanced")).tag(LibraryItemConfigTab.advanced)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 330)
                 Spacer()
                 Button(l10n.t("取消", "Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -1165,8 +1184,9 @@ struct EditLibraryItemSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    GroupBox(l10n.t("基本信息", "General")) {
-                        VStack(alignment: .leading, spacing: 8) {
+                    if selectedTab == .general {
+                        GroupBox(l10n.t("基本信息", "General")) {
+                            VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 Text(l10n.t("名称：", "Title:")).font(.caption).frame(width: 84, alignment: .leading)
                                 TextField("", text: $draft.title).textFieldStyle(.roundedBorder)
@@ -1223,12 +1243,14 @@ struct EditLibraryItemSheet: View {
                                     Button(l10n.t("清除图标", "Clear")) { draft.iconPath = "" }.controlSize(.small)
                                 }
                             }
+                            }
+                            .padding(6)
                         }
-                        .padding(6)
                     }
 
-                    GroupBox(l10n.t("运行器、区域设置 (Locale) 与图形后端", "Runner, Locale & Graphics Backend")) {
-                        VStack(alignment: .leading, spacing: 8) {
+                    if selectedTab == .runner {
+                        GroupBox(l10n.t("运行器、区域设置 (Locale) 与图形后端", "Runner, Locale & Graphics Backend")) {
+                            VStack(alignment: .leading, spacing: 8) {
                             Picker("", selection: $draft.runnerMode) {
                                 ForEach(LaunchTargetMode.allCases) { m in Text(m.title(l10n)).tag(m) }
                             }
@@ -1273,11 +1295,13 @@ struct EditLibraryItemSheet: View {
                             ))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            }
+                            .padding(6)
                         }
-                        .padding(6)
                     }
 
-                    GroupBox(l10n.t("DLL 覆写 (WINEDLLOVERRIDES — 汉化补丁 / Mod 注入)", "DLL Overrides (Patch / Mod Hooks)")) {
+                    if selectedTab == .advanced {
+                        GroupBox(l10n.t("DLL 覆写 (WINEDLLOVERRIDES — 汉化补丁 / Mod 注入)", "DLL Overrides (Patch / Mod Hooks)")) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Text(l10n.t("快捷预设：", "Presets:")).font(.caption).foregroundStyle(.secondary)
@@ -1325,10 +1349,12 @@ struct EditLibraryItemSheet: View {
                                 .controlSize(.small)
                             }
                         }
-                        .padding(6)
+                            .padding(6)
+                        }
                     }
 
-                    GroupBox(l10n.t("Wine 虚拟桌面（防全屏黑屏 / 窗口越界）", "Wine Virtual Desktop")) {
+                    if selectedTab == .runner {
+                        GroupBox(l10n.t("Wine 虚拟桌面（防全屏黑屏 / 窗口越界）", "Wine Virtual Desktop")) {
                         VStack(alignment: .leading, spacing: 8) {
                             Toggle(l10n.t("在独立虚拟桌面窗口内运行 (explorer /desktop)", "Run inside Wine Virtual Desktop"), isOn: $draft.virtualDesktopEnabled)
                                 .font(.caption)
@@ -1346,10 +1372,12 @@ struct EditLibraryItemSheet: View {
                                 }
                             }
                         }
-                        .padding(6)
+                            .padding(6)
+                        }
                     }
 
-                    GroupBox(l10n.t("环境变量", "Environment Variables")) {
+                    if selectedTab == .advanced {
+                        GroupBox(l10n.t("环境变量", "Environment Variables")) {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(draft.customEnv.keys.sorted(), id: \.self) { key in
                                 HStack {
@@ -1377,10 +1405,12 @@ struct EditLibraryItemSheet: View {
                                 .controlSize(.small)
                             }
                         }
-                        .padding(6)
+                            .padding(6)
+                        }
                     }
 
-                    GroupBox(l10n.t("启动前命令与并发选项 (Pre-launch / Wine Sync)", "Pre-launch Hook & Wine Sync")) {
+                    if selectedTab == .runner {
+                        GroupBox(l10n.t("启动前命令与并发选项 (Pre-launch / Wine Sync)", "Pre-launch Hook & Wine Sync")) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 Text(l10n.t("启动前命令：", "Pre-launch:")).font(.caption).frame(width: 84, alignment: .leading)
@@ -1395,25 +1425,36 @@ struct EditLibraryItemSheet: View {
                             }
                             .font(.caption)
                         }
-                        .padding(6)
+                            .padding(6)
+                        }
                     }
 
-                    if draft.graphicsBackend == .d3dmetal {
+                    if selectedTab == .advanced, draft.graphicsBackend == .d3dmetal {
                         GroupBox(l10n.t("D3DMetal-x86 专属调优选项", "D3DMetal-x86 Options")) {
-                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
-                                Toggle("Metal HUD", isOn: $draft.options.hud)
-                                Toggle("Extended HUD", isOn: $draft.options.extendedHud)
-                                Toggle("MetalFX Compat", isOn: $draft.options.metalfx)
-                                Toggle("Spatial Upscale", isOn: $draft.options.metalfxSpatial)
-                                Toggle("DXR Raytracing", isOn: $draft.options.dxrEnabled)
-                                Toggle("AMD GPU Errors", isOn: $draft.options.gpuErrors)
-                                Toggle("MTL_DEBUG_LAYER", isOn: $draft.options.debugMetal)
-                                Toggle(l10n.t("性能剖析 Profile", "Mullion Profile"), isOn: $draft.profile)
+                            VStack(alignment: .leading, spacing: 10) {
+                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                                    Toggle("Metal HUD", isOn: $draft.options.hud)
+                                    Toggle("MetalFX Compat", isOn: $draft.options.metalfx)
+                                    Toggle("Spatial Upscale", isOn: $draft.options.metalfxSpatial)
+                                }
+                                DisclosureGroup(
+                                    l10n.t("开发者调试选项", "Developer Diagnostics"),
+                                    isExpanded: $showDebugOptions
+                                ) {
+                                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                                        Toggle("Extended HUD", isOn: $draft.options.extendedHud)
+                                        Toggle("DXR Raytracing", isOn: $draft.options.dxrEnabled)
+                                        Toggle("AMD GPU Errors", isOn: $draft.options.gpuErrors)
+                                        Toggle("MTL_DEBUG_LAYER", isOn: $draft.options.debugMetal)
+                                        Toggle(l10n.t("性能剖析 Profile", "Mullion Profile"), isOn: $draft.profile)
+                                    }
+                                    .padding(.top, 8)
+                                }
                             }
                             .font(.caption)
                             .padding(6)
                         }
-                    } else if draft.graphicsBackend == .dxvk {
+                    } else if selectedTab == .advanced, draft.graphicsBackend == .dxvk {
                         GroupBox(l10n.t("DXVK-macOS 专属调优选项", "DXVK-macOS Tuning")) {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
@@ -1448,7 +1489,7 @@ struct EditLibraryItemSheet: View {
                             }
                             .padding(6)
                         }
-                    } else if draft.graphicsBackend == .dxmt {
+                    } else if selectedTab == .advanced, draft.graphicsBackend == .dxmt {
                         GroupBox(l10n.t("DXMT 专属调优选项", "DXMT Tuning")) {
                             VStack(alignment: .leading, spacing: 8) {
                                 Toggle(
@@ -1465,7 +1506,7 @@ struct EditLibraryItemSheet: View {
                             }
                             .padding(6)
                         }
-                    } else {
+                    } else if selectedTab == .advanced {
                         GroupBox(l10n.t("Wine 原生渲染选项 (WineD3D)", "WineD3D Options")) {
                             VStack(alignment: .leading, spacing: 8) {
                                 Toggle("Metal HUD", isOn: $draft.options.hud)

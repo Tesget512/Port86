@@ -52,21 +52,21 @@ struct CreatePrefixSheet: View {
                 Text(l10n.t("不安装附加运行库", "No Additional Runtimes")).tag("none")
             }
 
-            if service.isBusy {
+            if let operation = service.activeOperation {
                 VStack(alignment: .leading, spacing: 5) {
                     ProgressView(
-                        value: service.prefixTaskProgress,
-                        total: max(service.prefixTaskProgress, 1)
+                        value: operation.progress,
+                        total: 1
                     )
-                    Text(service.prefixTaskStatus)
+                    Text(operation.phase)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            if !service.prefixTaskLog.isEmpty {
+            if let operation = service.activeOperation, !operation.log.isEmpty {
                 ScrollView {
-                    Text(service.prefixTaskLog)
+                    Text(operation.log)
                         .font(.system(.caption2, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -79,7 +79,7 @@ struct CreatePrefixSheet: View {
             HStack {
                 Spacer()
                 Button(l10n.t("取消", "Cancel")) {
-                    if service.isBusy && service.canCancelPrefixTask {
+                    if let operation = service.activeOperation, operation.isCancellable {
                         service.cancelActivePrefixTask()
                     }
                     dismiss()

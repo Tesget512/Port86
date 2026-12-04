@@ -10,12 +10,6 @@ struct CLIResult: Sendable {
     let stderr: String
 }
 
-struct OperationRequest {
-    let kind: OperationKind
-    let title: String
-    let cancellable: Bool
-}
-
 private final class StreamCaptureState: @unchecked Sendable {
     private let lock = NSLock()
     private var outBuf = Data()
@@ -52,6 +46,23 @@ private final class StreamCaptureState: @unchecked Sendable {
         let shouldResume = !didResume
         didResume = true
         return (shouldResume, outStr, errStr)
+    }
+}
+
+private final class StreamingLineState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var decoder = StreamingLineDecoder()
+
+    func append(_ text: String) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return decoder.append(text)
+    }
+
+    func finish() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return decoder.finish()
     }
 }
 
@@ -169,14 +180,8 @@ final class BackendService: ObservableObject {
     @Published var layerDownloadProgress: Double = 0.0
     @Published var layerDownloadStatusText: String = ""
 
-    @Published var consoleLog: String = ""
     @Published var liveLog: String = ""
     @Published var lastError: String?
-    @Published var isBusy: Bool = false
-    @Published var prefixTaskStatus: String = ""
-    @Published var prefixTaskProgress: Double = 0.0
-    @Published var prefixTaskLog: String = ""
-    @Published var canCancelPrefixTask: Bool = false
     @Published var isInstallingApp: Bool = false
     @Published var appSessions: [UUID: AppRunSession] = [:]
     @Published var sessionOrder: [UUID] = []
@@ -207,12 +212,28 @@ final class BackendService: ObservableObject {
 
     let operations = OperationCenter()
 
+    var isBusy: Bool {
+        !operations.active.isEmpty
+            || isInstallingApp
+            || isDownloadingEngine
+            || isInstallingLayer
+            || isFetchingReleases
+            || isFetchingLayerReleases
+            || isSteamBusy
+    }
+
+    var activeOperation: OperationRecord? {
+        operations.active.last
+    }
+
     private var sessionProcesses: [UUID: Process] = [:]
+    private var sessionLineDecoders: [UUID: StreamingLineDecoder] = [:]
     private var installerProcess: Process?
+    private var installerOperationID: UUID?
     private var installerCancelledByUser: Bool = false
-    private var activePrefixTaskProcess: Process?
-    private var prefixTaskCancelledByUser: Bool = false
-    private var activeOperationID: UUID?
+    private var operationProcesses: [UUID: Process] = [:]
+    private var cancelledOperationIDs: Set<UUID> = []
+    private var activeDownloadOperationID: UUID?
     private var activeDownloadTask: URLSessionDownloadTask?
     private var activeDownloadSession: URLSession?
 
@@ -439,14 +460,14 @@ final class BackendService: ObservableObject {
     }
 
     func appendConsole(_ line: String) {
-        if !line.isEmpty {
-            consoleLog += line + (line.hasSuffix("\n") ? "" : "\n")
-            consoleLog = LogBuffer.clampedTail(
-                consoleLog,
-                limit: 65_536,
-                keeping: 49_152
-            )
+        if !line.isEmpty, let operationID = operations.active.last?.id {
+            operations.appendLog(id: operationID, text: line)
         }
+    }
+
+    private func shellQuoteForLog(_ value: String) -> String {
+        if value.isEmpty { return "''" }
+        return "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
     }
 
     func appendLiveLog(_ text: String) {
@@ -457,12 +478,25 @@ final class BackendService: ObservableObject {
                 limit: 65_536,
                 keeping: 49_152
             )
+            if let installerOperationID {
+                operations.appendLog(id: installerOperationID, text: text)
+            }
             inspectLogChunk(text)
         }
     }
 
     func appendSessionLog(itemID: UUID, text: String) {
         guard !text.isEmpty else { return }
+        var decoder = sessionLineDecoders[itemID] ?? StreamingLineDecoder()
+        let lines = decoder.append(text)
+        sessionLineDecoders[itemID] = decoder
+        appendVisibleSessionLines(itemID: itemID, lines: lines)
+    }
+
+    private func appendVisibleSessionLines(itemID: UUID, lines: [String]) {
+        let visible = lines.filter { !LogNoiseFilter.shouldSuppress(line: $0) }
+        guard !visible.isEmpty else { return }
+        let text = visible.joined(separator: "\n") + "\n"
         if var session = appSessions[itemID] {
             session.log += text
             session.log = LogBuffer.clampedTail(
@@ -473,6 +507,13 @@ final class BackendService: ObservableObject {
             appSessions[itemID] = session
         }
         appendLiveLog(text)
+    }
+
+    private func flushSessionLogDecoder(itemID: UUID) {
+        guard var decoder = sessionLineDecoders.removeValue(forKey: itemID) else {
+            return
+        }
+        appendVisibleSessionLines(itemID: itemID, lines: decoder.finish())
     }
 
     func clearLog(for sessionID: UUID?) {
@@ -491,6 +532,7 @@ final class BackendService: ObservableObject {
     func dismissFinishedSession(_ id: UUID) {
         guard appSessions[id]?.isRunning != true else { return }
         appSessions.removeValue(forKey: id)
+        sessionLineDecoders.removeValue(forKey: id)
         sessionOrder.removeAll { $0 == id }
         if activeLogFilterID == id {
             activeLogFilterID = nil
@@ -637,6 +679,7 @@ final class BackendService: ObservableObject {
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
                 proc.arguments = [script] + arguments
                 proc.environment = env
+                proc.standardInput = FileHandle.nullDevice
 
                 let outPipe = Pipe()
                 let errPipe = Pipe()
@@ -674,98 +717,78 @@ final class BackendService: ObservableObject {
     }
 
     func cancelActivePrefixTask() {
-        prefixTaskCancelledByUser = true
-        if let activeOperationID {
-            operations.cancel(id: activeOperationID)
+        for operation in operations.active {
+            cancelledOperationIDs.insert(operation.id)
+            operations.appendLog(
+                id: operation.id,
+                text: "[Port86] 已由用户取消后台任务。"
+            )
+            operations.cancel(id: operation.id)
+            cancelProcess(for: operation.id)
         }
         activeDownloadTask?.cancel()
-        prefixTaskLog += "\n[Port86] 已由用户取消后台任务。\n"
-        appendConsole("[Port86] Active prefix task cancelled by user.")
-        if let proc = activePrefixTaskProcess, proc.isRunning {
-            let pid = proc.processIdentifier
-            if pid > 0 {
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let killer = Process()
-                    killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-                    killer.arguments = ["-TERM", "-P", "\(pid)"]
-                    try? killer.run()
-                    killer.waitUntilExit()
-                }
-            }
-            proc.terminate()
-        }
     }
 
-    private func handleStreamingProgressLine(_ line: String) {
+    private func handleStreamingProgressLine(_ line: String, operationID: UUID) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if LogNoiseFilter.shouldSuppress(line: trimmed) {
-            return
-        }
         if trimmed.hasPrefix("PORT86_PROGRESS:") {
             let payload = String(trimmed.dropFirst("PORT86_PROGRESS:".count))
             let parts = payload.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
             if parts.count == 2 {
                 let nums = parts[0].split(separator: "/")
                 if nums.count == 2, let cur = Double(nums[0]), let tot = Double(nums[1]), tot > 0 {
-                    prefixTaskProgress = min(1.0, max(0.0, cur / tot))
-                    if let activeOperationID {
-                        operations.update(
-                            id: activeOperationID,
-                            progress: prefixTaskProgress
-                        )
-                    }
+                    operations.update(
+                        id: operationID,
+                        progress: min(1.0, max(0.0, cur / tot))
+                    )
                 }
                 let msg = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !msg.isEmpty {
-                    prefixTaskStatus = msg
-                    prefixTaskLog += "• \(msg)\n"
-                    if let activeOperationID {
-                        operations.update(
-                            id: activeOperationID,
-                            phase: msg,
-                            detail: msg
-                        )
-                    }
+                    operations.update(
+                        id: operationID,
+                        phase: msg,
+                        detail: msg
+                    )
                 }
             }
         } else {
-            prefixTaskStatus = trimmed
-            prefixTaskLog += trimmed + "\n"
-            if let activeOperationID {
+            if LogNoiseFilter.isActionableDiagnostic(line: trimmed) {
                 operations.update(
-                    id: activeOperationID,
+                    id: operationID,
                     detail: String(trimmed.prefix(240))
                 )
             }
-        }
-        if prefixTaskLog.count > 32_768 {
-            prefixTaskLog = String(prefixTaskLog.suffix(24_000))
         }
     }
 
     func runCLIStreaming(
         arguments: [String],
         extraEnv: [String: String] = [:],
-        operation: OperationRequest? = nil
+        operation: OperationRequest? = nil,
+        existingOperationID: UUID? = nil
     ) async -> CLIResult {
         guard !cliScriptPath.isEmpty else {
             return CLIResult(exitCode: 127, stdout: "", stderr: "gptk-x86 helper script not found.")
         }
 
-        prefixTaskCancelledByUser = false
-        prefixTaskProgress = 0.0
-        prefixTaskLog = ""
-        canCancelPrefixTask = true
-        let operationID = operation.map {
-            operations.start(
-                kind: $0.kind,
-                title: $0.title,
+        let ownsOperation = existingOperationID == nil
+        let operationID: UUID
+        if let existingOperationID {
+            operationID = existingOperationID
+        } else {
+            let request = operation ?? OperationCatalog.infer(arguments: arguments)
+            operationID = operations.start(
+                kind: request.kind,
+                title: request.title,
                 phase: "准备中",
-                cancellable: $0.cancellable
+                cancellable: request.cancellable
             )
         }
-        activeOperationID = operationID
+        operations.appendLog(
+            id: operationID,
+            text: "$ gptk-x86 \(arguments.map(shellQuoteForLog).joined(separator: " "))"
+        )
 
         let script = cliScriptPath
         var env = buildCLIEnvironment()
@@ -777,6 +800,7 @@ final class BackendService: ObservableObject {
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
                 proc.arguments = [script] + arguments
                 proc.environment = env
+                proc.standardInput = FileHandle.nullDevice
 
                 let outPipe = Pipe()
                 let errPipe = Pipe()
@@ -784,6 +808,7 @@ final class BackendService: ObservableObject {
                 proc.standardError = errPipe
 
                 let capture = StreamCaptureState()
+                let lineState = StreamingLineState()
 
                 outPipe.fileHandleForReading.readabilityHandler = { handle in
                     let d = handle.availableData
@@ -795,17 +820,15 @@ final class BackendService: ObservableObject {
                     if d.isEmpty { handle.readabilityHandler = nil; return }
                     capture.appendErr(d)
                     if let t = String(data: d, encoding: .utf8) {
+                        let lines = lineState.append(t)
                         DispatchQueue.main.async {
                             guard let self else { return }
-                            let lines = t.components(separatedBy: .newlines)
                             let visibleLines = lines.filter {
                                 !LogNoiseFilter.shouldSuppress(line: $0)
                             }
-                            if !visibleLines.allSatisfy(\.isEmpty) {
-                                self.appendConsole(visibleLines.joined(separator: "\n"))
-                            }
                             for line in visibleLines {
-                                self.handleStreamingProgressLine(line)
+                                self.handleStreamingProgressLine(line, operationID: operationID)
+                                self.operations.appendLog(id: operationID, text: line)
                             }
                         }
                     }
@@ -814,7 +837,7 @@ final class BackendService: ObservableObject {
                 do {
                     try proc.run()
                 } catch {
-                    if let operationID {
+                    if ownsOperation {
                         DispatchQueue.main.async {
                             self.operations.fail(
                                 id: operationID,
@@ -824,16 +847,12 @@ final class BackendService: ObservableObject {
                     }
                     outPipe.fileHandleForReading.readabilityHandler = nil
                     errPipe.fileHandleForReading.readabilityHandler = nil
-                    DispatchQueue.main.async {
-                        self.activePrefixTaskProcess = nil
-                        self.canCancelPrefixTask = false
-                    }
                     continuation.resume(returning: CLIResult(exitCode: 1, stdout: "", stderr: error.localizedDescription))
                     return
                 }
 
                 DispatchQueue.main.async {
-                    self.activePrefixTaskProcess = proc
+                    self.operationProcesses[operationID] = proc
                 }
 
                 proc.waitUntilExit()
@@ -844,18 +863,21 @@ final class BackendService: ObservableObject {
                 try? outPipe.fileHandleForReading.close()
                 try? errPipe.fileHandleForReading.close()
                 let done = capture.finish(remOut: Data(), remErr: Data())
+                let remainingLines = lineState.finish()
 
                 DispatchQueue.main.async {
-                    self.activePrefixTaskProcess = nil
-                    self.canCancelPrefixTask = false
-                    self.activeOperationID = nil
-                    if let operationID {
-                        if self.prefixTaskCancelledByUser {
+                    for line in remainingLines where !LogNoiseFilter.shouldSuppress(line: line) {
+                        self.handleStreamingProgressLine(line, operationID: operationID)
+                        self.operations.appendLog(id: operationID, text: line)
+                    }
+                    self.operationProcesses.removeValue(forKey: operationID)
+                    if ownsOperation {
+                        if self.cancelledOperationIDs.remove(operationID) != nil {
                             self.operations.cancel(id: operationID)
                         } else if proc.terminationStatus == 0 {
                             self.operations.complete(id: operationID)
                         } else {
-                            let message = LogNoiseFilter.filteredText(done.errStr)
+                            let message = LogNoiseFilter.errorSummary(done.errStr)
                             self.operations.fail(
                                 id: operationID,
                                 error: message.isEmpty ? "命令执行失败。" : message
@@ -873,10 +895,30 @@ final class BackendService: ObservableObject {
     }
 
     func cancelOperation(_ id: UUID) {
+        cancelledOperationIDs.insert(id)
         operations.cancel(id: id)
-        if activeOperationID == id {
-            cancelActivePrefixTask()
+        cancelProcess(for: id)
+        if activeDownloadOperationID == id {
+            activeDownloadTask?.cancel()
         }
+    }
+
+    private func cancelProcess(for operationID: UUID) {
+        guard let process = operationProcesses[operationID], process.isRunning else {
+            return
+        }
+        let pid = process.processIdentifier
+        if pid > 0 {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let killer = Process()
+                killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                killer.arguments = ["-TERM", "-P", "\(pid)"]
+                killer.standardInput = FileHandle.nullDevice
+                try? killer.run()
+                killer.waitUntilExit()
+            }
+        }
+        process.terminate()
     }
 
     private func runExecutableDirect(path: String, arguments: [String], extraEnv: [String: String] = [:]) async -> CLIResult {
@@ -888,6 +930,7 @@ final class BackendService: ObservableObject {
                 proc.executableURL = URL(fileURLWithPath: path)
                 proc.arguments = arguments
                 proc.environment = env
+                proc.standardInput = FileHandle.nullDevice
 
                 let outPipe = Pipe()
                 let errPipe = Pipe()
@@ -941,7 +984,13 @@ final class BackendService: ObservableObject {
     }
 
     func refreshAll(extraPrefixes: [String] = []) async {
-        isBusy = true
+        let operationID = operations.start(
+            kind: .refresh,
+            title: "刷新 Port86 状态",
+            phase: "读取容器、引擎与诊断信息",
+            cancellable: false
+        )
+        defer { operations.complete(id: operationID) }
         lastError = nil
         bottlesState = .loading
         prefixesState = .loading
@@ -955,7 +1004,6 @@ final class BackendService: ObservableObject {
         await refreshDoctor()
         await refreshCache()
         await refreshSteamStatus()
-        isBusy = false
     }
 
     func refreshSteamStatus() async {
@@ -1264,9 +1312,7 @@ final class BackendService: ObservableObject {
         let safeFolder = cleanName.replacingOccurrences(of: "/", with: "_")
         let targetPath = defaultPrefixesRoot.appendingPathComponent(safeFolder).path
 
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Initializing Wine prefix & Chinese/Japanese fonts..."
         var args = [
             "prefix", "init",
             "--prefix", targetPath,
@@ -1290,21 +1336,17 @@ final class BackendService: ObservableObject {
                 cancellable: true
             )
         )
-        prefixTaskStatus = ""
-        if prefixTaskCancelledByUser {
+        if operations.operations.last?.status == .cancelled {
             lastError = nil
-            isBusy = false
             return nil
         }
         if res.exitCode != 0 {
             lastError = res.stderr.isEmpty ? res.stdout : res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            isBusy = false
             return nil
         }
         await refreshPrefixes()
         selectedPrefixPath = targetPath
         await refreshPrefixFonts(prefixPath: targetPath)
-        isBusy = false
         return prefixes.first(where: { $0.path == targetPath })
     }
 
@@ -1316,11 +1358,7 @@ final class BackendService: ObservableObject {
         smooth: String? = nil,
         dpi: Int? = nil
     ) async -> Bool {
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = mode == "noto"
-            ? "Provisioning Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) & FontSmoothing..."
-            : "Applying font policy (\(mode))..."
         var args = ["prefix", "cjk-fonts", "--mode", mode, "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
@@ -1330,8 +1368,6 @@ final class BackendService: ObservableObject {
                 args += ["--wine", wineRoot]
             }
         } else {
-            isBusy = false
-            prefixTaskStatus = ""
             return false
         }
         if let smooth, !smooth.isEmpty {
@@ -1341,7 +1377,14 @@ final class BackendService: ObservableObject {
             args += ["--dpi", "\(dpi)"]
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLIStreaming(arguments: args)
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .fontSetup,
+                title: mode == "noto" ? "应用开源中/日文字库" : "更新字体映射",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.isEmpty ? res.stdout : res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -1349,8 +1392,6 @@ final class BackendService: ObservableObject {
         if let prefixPath, !prefixPath.isEmpty, prefixPath == selectedPrefixPath {
             await refreshPrefixFonts(prefixPath: prefixPath)
         }
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
@@ -1360,9 +1401,7 @@ final class BackendService: ObservableObject {
         crossoverBottle: String?,
         mode: String
     ) async -> Bool {
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Configuring Wine FontSmoothing (\(mode))..."
         var args = ["prefix", "font-smooth", "--mode", mode, "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
@@ -1372,20 +1411,21 @@ final class BackendService: ObservableObject {
                 args += ["--wine", wineRoot]
             }
         } else {
-            isBusy = false
-            prefixTaskStatus = ""
             return false
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .fontSetup,
+                title: "配置字体平滑",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshPrefixes()
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
@@ -1396,9 +1436,7 @@ final class BackendService: ObservableObject {
         directoryURL: URL,
         smooth: String? = nil
     ) async -> Bool {
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Importing Windows Fonts directory (clearing substitutions)..."
         var args = ["prefix", "fonts", "--import-windows-dir", directoryURL.path, "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
@@ -1408,17 +1446,20 @@ final class BackendService: ObservableObject {
                 args += ["--wine", wineRoot]
             }
         } else {
-            isBusy = false
-            prefixTaskStatus = ""
             return false
         }
         if let smooth, !smooth.isEmpty {
             args += ["--smooth", smooth]
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .fontSetup,
+                title: "导入 Windows 字体",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         } else if let data = res.stdout.data(using: .utf8),
@@ -1426,8 +1467,6 @@ final class BackendService: ObservableObject {
             selectedPrefixFonts = decoded.fonts
         }
         await refreshPrefixes()
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
@@ -1451,25 +1490,26 @@ final class BackendService: ObservableObject {
 
     func addCustomFonts(prefixPath: String?, crossoverBottle: String? = nil, urls: [URL]) async -> Bool {
         guard !urls.isEmpty else { return false }
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Importing custom fonts..."
         var args = ["prefix", "fonts", "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
         } else if let prefixPath, !prefixPath.isEmpty {
             args += ["--prefix", prefixPath]
         } else {
-            isBusy = false
-            prefixTaskStatus = ""
             return false
         }
         args.append("--add")
         args.append(contentsOf: urls.map(\.path))
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .fontSetup,
+                title: "导入自定义字体",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         } else if let data = res.stdout.data(using: .utf8),
@@ -1477,30 +1517,29 @@ final class BackendService: ObservableObject {
             selectedPrefixFonts = decoded.fonts
         }
         await refreshPrefixes()
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
     func removeCustomFont(prefixPath: String?, crossoverBottle: String? = nil, filename: String) async -> Bool {
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Removing font \(filename)..."
         var args = ["prefix", "fonts", "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
         } else if let prefixPath, !prefixPath.isEmpty {
             args += ["--prefix", prefixPath]
         } else {
-            isBusy = false
-            prefixTaskStatus = ""
             return false
         }
         args += ["--remove", filename]
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .fontSetup,
+                title: "移除自定义字体",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         } else if let data = res.stdout.data(using: .utf8),
@@ -1508,13 +1547,10 @@ final class BackendService: ObservableObject {
             selectedPrefixFonts = decoded.fonts
         }
         await refreshPrefixes()
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
     func applyDPI(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, dpi: Int) async -> Bool {
-        isBusy = true
         lastError = nil
         var args = ["prefix", "dpi", "--dpi", "\(dpi)", "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
@@ -1525,25 +1561,26 @@ final class BackendService: ObservableObject {
                 args += ["--wine", wineRoot]
             }
         } else {
-            isBusy = false
             return false
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .containerConfig,
+                title: "设置容器 DPI",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshPrefixes()
-        isBusy = false
         return res.exitCode == 0
     }
 
     func applyRetinaMode(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, enabled: Bool) async -> Bool {
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Setting Wine RetinaMode=\(enabled ? "Y" : "N")..."
         var args = ["prefix", "retina", "--mode", enabled ? "on" : "off", "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
@@ -1553,20 +1590,21 @@ final class BackendService: ObservableObject {
                 args += ["--wine", wineRoot]
             }
         } else {
-            isBusy = false
-            prefixTaskStatus = ""
             return false
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .containerConfig,
+                title: "设置 RetinaMode",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshPrefixes()
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
@@ -1576,9 +1614,7 @@ final class BackendService: ObservableObject {
         crossoverBottle: String?,
         version: String
     ) async -> Bool {
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Switching Windows version to \(version)..."
         var args = ["prefix", "winver", "--version", version, "--json"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
@@ -1588,20 +1624,21 @@ final class BackendService: ObservableObject {
                 args += ["--wine", wineRoot]
             }
         } else {
-            isBusy = false
-            prefixTaskStatus = ""
             return false
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .containerConfig,
+                title: "设置 Windows 版本",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshPrefixes()
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
@@ -1611,9 +1648,7 @@ final class BackendService: ObservableObject {
             lastError = "Clone name cannot be empty."
             return false
         }
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Cloning prefix via APFS CoW (\(clean))..."
         let operationID = operations.start(
             kind: .containerClone,
             title: "克隆容器 \(clean)",
@@ -1655,8 +1690,6 @@ final class BackendService: ObservableObject {
         if let clonedDest, prefixes.contains(where: { $0.path == clonedDest }) {
             selectedPrefixPath = clonedDest
         }
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
@@ -1666,9 +1699,7 @@ final class BackendService: ObservableObject {
         removeLetter: String? = nil,
         zDrive: Bool? = nil
     ) async -> Bool {
-        isBusy = true
         lastError = nil
-        prefixTaskStatus = "Updating prefix drive letters..."
         var args = ["prefix", "drives", "--prefix", prefixPath, "--json"]
         if let setMapping {
             args += ["--set", "\(setMapping.letter)=\(setMapping.folderURL.path)"]
@@ -1680,20 +1711,22 @@ final class BackendService: ObservableObject {
             args += ["--z-drive", zDrive ? "on" : "off"]
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .containerConfig,
+                title: "更新盘符映射",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshPrefixes()
-        isBusy = false
-        prefixTaskStatus = ""
         return res.exitCode == 0
     }
 
     func runWinetricks(prefixPath: String, wineRoot: String?, preset: String?, verbs: [String], force: Bool = false) async -> Bool {
-        isBusy = true
         lastError = nil
         var operationSucceeded = false
         let operationID = operations.start(
@@ -1702,10 +1735,8 @@ final class BackendService: ObservableObject {
             phase: "准备 Winetricks",
             cancellable: true
         )
-        activeOperationID = operationID
         defer {
-            activeOperationID = nil
-            if prefixTaskCancelledByUser {
+            if cancelledOperationIDs.remove(operationID) != nil {
                 operations.cancel(id: operationID)
             } else if operationSucceeded {
                 operations.complete(id: operationID)
@@ -1715,8 +1746,6 @@ final class BackendService: ObservableObject {
                     error: lastError?.isEmpty == false ? lastError! : "运行库安装失败。"
                 )
             }
-            isBusy = false
-            prefixTaskStatus = ""
             winetricksStepIndex = 0
             winetricksStepTotal = 0
             winetricksCurrentVerb = ""
@@ -1727,7 +1756,6 @@ final class BackendService: ObservableObject {
             for (idx, verb) in verbs.enumerated() {
                 winetricksStepIndex = idx + 1
                 winetricksCurrentVerb = verb
-                prefixTaskStatus = "Winetricks (\(idx + 1)/\(verbs.count)): \(verb)..."
                 operations.update(
                     id: operationID,
                     phase: "Winetricks \(idx + 1)/\(verbs.count)",
@@ -1741,9 +1769,12 @@ final class BackendService: ObservableObject {
                 args += ["--verbs", verb]
                 if force { args.append("--force") }
                 appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-                let res = await runCLIStreaming(arguments: args)
+                let res = await runCLIStreaming(
+                    arguments: args,
+                    existingOperationID: operationID
+                )
                 if !res.stdout.isEmpty { appendConsole(res.stdout) }
-                if prefixTaskCancelledByUser {
+                if cancelledOperationIDs.contains(operationID) {
                     lastError = nil
                     await refreshPrefixes()
                     return false
@@ -1770,7 +1801,6 @@ final class BackendService: ObservableObject {
         winetricksStepTotal = verbs.isEmpty ? 0 : 1
         winetricksStepIndex = verbs.isEmpty ? 0 : 1
         winetricksCurrentVerb = verbs.first ?? (preset ?? "")
-        prefixTaskStatus = "Preparing winetricks..."
         operations.update(
             id: operationID,
             phase: preset.map { "预设 \($0)" } ?? "Winetricks",
@@ -1791,9 +1821,12 @@ final class BackendService: ObservableObject {
             args.append("--force")
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLIStreaming(arguments: args)
+        let res = await runCLIStreaming(
+            arguments: args,
+            existingOperationID: operationID
+        )
         if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if prefixTaskCancelledByUser {
+        if cancelledOperationIDs.contains(operationID) {
             lastError = nil
             await refreshPrefixes()
             return false
@@ -1920,6 +1953,58 @@ final class BackendService: ObservableObject {
     }
 
     func launchPrefixTool(prefixPath: String?, wineRoot: String?, crossoverBottle: String?, tool: String) async {
+        if tool == "terminal" {
+            guard !cliScriptPath.isEmpty else {
+                lastError = "gptk-x86 CLI script not found."
+                return
+            }
+            let resolvedPrefix: String
+            let resolvedWineRoot: String
+            let resolvedBottle: String?
+
+            if let crossoverBottle, !crossoverBottle.isEmpty {
+                guard let bottle = bottlesResponse?.bottles.first(
+                    where: { $0.bottle == crossoverBottle }
+                ) else {
+                    lastError = "CrossOver container not found: \(crossoverBottle)"
+                    return
+                }
+                resolvedPrefix = bottle.bottlePath
+                resolvedWineRoot = bottle.cxRoot
+                    ?? "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver"
+                resolvedBottle = crossoverBottle
+            } else if let prefixPath, !prefixPath.isEmpty {
+                resolvedPrefix = prefixPath
+                resolvedWineRoot = wineRoot
+                    ?? prefixes.first(where: { $0.path == prefixPath })?.wineRoot
+                    ?? detectedWineEngines.first?.wineRoot
+                    ?? ""
+                resolvedBottle = nil
+            } else {
+                lastError = "A Wine container or CrossOver bottle is required."
+                return
+            }
+
+            guard !resolvedWineRoot.isEmpty else {
+                lastError = "No Wine engine is available for this container."
+                return
+            }
+            let launchScript = TerminalLaunchScript(
+                containerName: URL(fileURLWithPath: resolvedPrefix).lastPathComponent,
+                prefixPath: resolvedPrefix,
+                wineRoot: resolvedWineRoot,
+                runtimePath: resolvedBottle == nil ? resolvedRuntimePath : nil,
+                cliPath: cliScriptPath,
+                crossoverBottle: resolvedBottle
+            )
+            do {
+                try await ContainerTerminalLauncher.open(launchScript)
+            } catch {
+                lastError = "Could not open Terminal.app: \(error.localizedDescription)"
+            }
+            return
+        }
+
         var args = ["prefix", "tool"]
         if let crossoverBottle, !crossoverBottle.isEmpty {
             args += ["--crossover", crossoverBottle]
@@ -2004,6 +2089,14 @@ final class BackendService: ObservableObject {
         lastError = nil
         detectedMissingVerbs = []
         detectedLocaleEmulatorHint = false
+        let operationID = operations.start(
+            kind: .appInstall,
+            title: "运行安装程序",
+            phase: "准备安装",
+            detail: installerURL.lastPathComponent,
+            cancellable: true
+        )
+        installerOperationID = operationID
 
         var args = ["prefix", "install-app", "--installer", installerURL.path, "--backend", backend.rawValue]
         switch mode {
@@ -2028,6 +2121,7 @@ final class BackendService: ObservableObject {
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             proc.arguments = [script] + args
             proc.environment = env
+            proc.standardInput = FileHandle.nullDevice
 
             let outPipe = Pipe()
             let errPipe = Pipe()
@@ -2096,12 +2190,26 @@ final class BackendService: ObservableObject {
                 let jsonStr = String(line[range.upperBound...])
                 if let data = jsonStr.data(using: .utf8),
                    let parsed = try? JSONDecoder().decode(InstallAppResponse.self, from: data) {
+                    if parsed.ok {
+                        operations.complete(id: operationID)
+                    } else {
+                        operations.fail(
+                            id: operationID,
+                            error: "安装程序返回失败状态。"
+                        )
+                    }
+                    installerOperationID = nil
                     return parsed
                 }
             }
         }
         if result.exitCode != 0 && !wasCancelled {
             lastError = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            operations.fail(
+                id: operationID,
+                error: lastError ?? "安装程序退出失败。"
+            )
+            installerOperationID = nil
             return InstallAppResponse(
                 ok: false,
                 installerExitCode: Int(result.exitCode),
@@ -2111,6 +2219,12 @@ final class BackendService: ObservableObject {
                 discoveredApps: []
             )
         }
+        if wasCancelled {
+            operations.cancel(id: operationID)
+        } else {
+            operations.complete(id: operationID)
+        }
+        installerOperationID = nil
         return nil
     }
 
@@ -2121,12 +2235,38 @@ final class BackendService: ObservableObject {
         }
         installerProcess = nil
         isInstallingApp = false
+        if let installerOperationID {
+            operations.appendLog(
+                id: installerOperationID,
+                text: "[Port86] Installer cancelled by user."
+            )
+            operations.cancel(id: installerOperationID)
+            self.installerOperationID = nil
+        }
         appendLiveLog(killPrefix
             ? "\n[Port86] Force stopping installer and wineserver...\n"
             : "\n[Port86] Stopped waiting on installer process.\n"
         )
         if killPrefix {
             await launchPrefixTool(prefixPath: prefixPath, wineRoot: wineRoot, crossoverBottle: crossoverBottle, tool: "kill")
+        }
+    }
+
+    func finishActiveInstaller() {
+        installerCancelledByUser = false
+        if let proc = installerProcess, proc.isRunning {
+            proc.terminate()
+        }
+        installerProcess = nil
+        isInstallingApp = false
+        if let installerOperationID {
+            operations.update(
+                id: installerOperationID,
+                phase: "安装程序结束",
+                progress: 1
+            )
+            operations.complete(id: installerOperationID)
+            self.installerOperationID = nil
         }
     }
 
@@ -2273,9 +2413,9 @@ final class BackendService: ObservableObject {
                     let wStr = formatByteCount(UInt64(max(0, written)))
                     let tStr = total > 0 ? formatByteCount(UInt64(total)) : "?"
                     self.downloadStatusText = "\(pct)% · \(wStr) / \(tStr)"
-                    if let activeOperationID = self.activeOperationID {
+                    if let activeDownloadOperationID = self.activeDownloadOperationID {
                         self.operations.update(
-                            id: activeOperationID,
+                            id: activeDownloadOperationID,
                             phase: "下载",
                             detail: self.downloadStatusText,
                             progress: self.downloadProgress
@@ -2315,7 +2455,7 @@ final class BackendService: ObservableObject {
             detail: asset.name,
             cancellable: true
         )
-        activeOperationID = operationID
+        activeDownloadOperationID = operationID
         downloadPhase = "downloading"
         downloadProgress = 0.0
         downloadedBytes = 0
@@ -2345,7 +2485,7 @@ final class BackendService: ObservableObject {
                 } catch {
                     lastError = "Download failed: \(error.localizedDescription)"
                     operations.fail(id: operationID, error: lastError ?? "Download failed.")
-                    activeOperationID = nil
+                    activeDownloadOperationID = nil
                     isDownloadingEngine = false
                     downloadPhase = ""
                     downloadStatusText = ""
@@ -2354,7 +2494,7 @@ final class BackendService: ObservableObject {
             } else {
                 lastError = "Download failed: \(error.localizedDescription)"
                 operations.fail(id: operationID, error: lastError ?? "Download failed.")
-                activeOperationID = nil
+                activeDownloadOperationID = nil
                 isDownloadingEngine = false
                 downloadPhase = ""
                 downloadStatusText = ""
@@ -2380,7 +2520,7 @@ final class BackendService: ObservableObject {
             await stripQuarantineAttribute(at: destDir)
         }
         isDownloadingEngine = false
-        activeOperationID = nil
+        activeDownloadOperationID = nil
         downloadPhase = ""
         downloadStatusText = ""
         if tarRes.exitCode != 0 {
@@ -2445,7 +2585,7 @@ final class BackendService: ObservableObject {
             detail: url.lastPathComponent,
             cancellable: false
         )
-        activeOperationID = operationID
+        activeDownloadOperationID = operationID
         downloadPhase = "extracting"
         lastError = nil
         try? fm.createDirectory(at: defaultEnginesRoot, withIntermediateDirectories: true)
@@ -2455,7 +2595,7 @@ final class BackendService: ObservableObject {
             guard containsValidWineBinary(in: url) else {
                 lastError = "所选 .app 中未包含有效的 Wine 可执行文件 (bin/wine, wine64 或 wineloader)。"
                 operations.fail(id: operationID, error: lastError ?? "Invalid Wine engine.")
-                activeOperationID = nil
+                activeDownloadOperationID = nil
                 isDownloadingEngine = false
                 downloadPhase = ""
                 return false
@@ -2468,7 +2608,7 @@ final class BackendService: ObservableObject {
             } catch {
                 lastError = error.localizedDescription
                 operations.fail(id: operationID, error: lastError ?? "Wine import failed.")
-                activeOperationID = nil
+                activeDownloadOperationID = nil
                 isDownloadingEngine = false
                 downloadPhase = ""
                 return false
@@ -2484,7 +2624,7 @@ final class BackendService: ObservableObject {
                 if !existedBefore { try? fm.removeItem(at: dest) }
                 lastError = "Extraction failed: \(res.stderr)"
                 operations.fail(id: operationID, error: lastError ?? "Extraction failed.")
-                activeOperationID = nil
+                activeDownloadOperationID = nil
                 isDownloadingEngine = false
                 downloadPhase = ""
                 downloadStatusText = ""
@@ -2494,7 +2634,7 @@ final class BackendService: ObservableObject {
                 if !existedBefore { try? fm.removeItem(at: dest) }
                 lastError = "压缩包中未检测到有效的 Wine 可执行文件 (bin/wine, wine64 或 wineloader)。"
                 operations.fail(id: operationID, error: lastError ?? "Invalid Wine engine.")
-                activeOperationID = nil
+                activeDownloadOperationID = nil
                 isDownloadingEngine = false
                 downloadPhase = ""
                 downloadStatusText = ""
@@ -2504,14 +2644,14 @@ final class BackendService: ObservableObject {
         } else {
             lastError = "Select a Wine *.app bundle or .tar.xz/.tar.gz archive."
             operations.fail(id: operationID, error: lastError ?? "Unsupported Wine bundle.")
-            activeOperationID = nil
+            activeDownloadOperationID = nil
             isDownloadingEngine = false
             downloadPhase = ""
             return false
         }
 
         isDownloadingEngine = false
-        activeOperationID = nil
+        activeDownloadOperationID = nil
         downloadPhase = ""
         downloadStatusText = ""
         await refreshBottles()
@@ -2621,7 +2761,7 @@ final class BackendService: ObservableObject {
             detail: asset.name,
             cancellable: true
         )
-        activeOperationID = operationID
+        activeDownloadOperationID = operationID
         layerDownloadPhase = "downloading"
         layerDownloadProgress = 0.0
         layerDownloadStatusText = "0% · 0 B / \(formatByteCount(asset.size))"
@@ -2665,7 +2805,7 @@ final class BackendService: ObservableObject {
                 } catch {
                     lastError = "Layer download failed: \(error.localizedDescription)"
                     operations.fail(id: operationID, error: lastError ?? "Layer download failed.")
-                    activeOperationID = nil
+                    activeDownloadOperationID = nil
                     isInstallingLayer = false
                     activeLayerKind = ""
                     layerDownloadPhase = ""
@@ -2675,7 +2815,7 @@ final class BackendService: ObservableObject {
             } else {
                 lastError = "Layer download failed: \(error.localizedDescription)"
                 operations.fail(id: operationID, error: lastError ?? "Layer download failed.")
-                activeOperationID = nil
+                activeDownloadOperationID = nil
                 isInstallingLayer = false
                 activeLayerKind = ""
                 layerDownloadPhase = ""
@@ -2706,7 +2846,7 @@ final class BackendService: ObservableObject {
         }
         isInstallingLayer = false
         activeLayerKind = ""
-        activeOperationID = nil
+        activeDownloadOperationID = nil
         layerDownloadPhase = ""
         layerDownloadStatusText = ""
 
@@ -2734,7 +2874,7 @@ final class BackendService: ObservableObject {
             detail: url.lastPathComponent,
             cancellable: false
         )
-        activeOperationID = operationID
+        activeDownloadOperationID = operationID
         layerDownloadPhase = "extracting"
         layerDownloadProgress = 1.0
         layerDownloadStatusText = url.lastPathComponent
@@ -2749,7 +2889,7 @@ final class BackendService: ObservableObject {
         }
         isInstallingLayer = false
         activeLayerKind = ""
-        activeOperationID = nil
+        activeDownloadOperationID = nil
         layerDownloadPhase = ""
         layerDownloadStatusText = ""
 
@@ -2766,7 +2906,6 @@ final class BackendService: ObservableObject {
     }
 
     func removeLayer(kind: String) async -> Bool {
-        isBusy = true
         lastError = nil
         let operationID = operations.start(
             kind: .graphicsLayer,
@@ -2775,7 +2914,6 @@ final class BackendService: ObservableObject {
             cancellable: false
         )
         let res = await runCLI(arguments: ["layers", "remove", kind, "--json"])
-        isBusy = false
         if res.exitCode != 0 {
             let msg = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             lastError = msg.isEmpty ? "Failed to remove layer." : msg
@@ -2824,38 +2962,43 @@ final class BackendService: ObservableObject {
     }
 
     func applyPatch(bottleName: String, options: BottleOptions) async {
-        isBusy = true
         lastError = nil
         var args = ["install", "--crossover", bottleName]
         args.append(contentsOf: optionArguments(from: options, includeClearDirs: true))
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .graphicsLayer,
+                title: "部署 D3DMetal-x86",
+                cancellable: true
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshBottles()
-        isBusy = false
     }
 
     func restoreBottle(bottleName: String) async {
-        isBusy = true
         lastError = nil
         let args = ["uninstall", "--crossover", bottleName]
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .graphicsLayer,
+                title: "恢复 CrossOver 容器",
+                cancellable: false
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshBottles()
-        isBusy = false
     }
 
     func cleanCache(exe: String?, staleOnly: Bool, all: Bool) async {
-        isBusy = true
         lastError = nil
         var args = ["cache", "clean"]
         if staleOnly {
@@ -2866,43 +3009,53 @@ final class BackendService: ObservableObject {
             args += ["--exe", exe]
         }
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .cacheMaintenance,
+                title: "清理着色器缓存",
+                cancellable: false
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshCache()
-        isBusy = false
     }
 
     func exportCache(exe: String, destinationURL: URL) async {
-        isBusy = true
         lastError = nil
         let args = ["cache", "export", "--exe", exe, "--out", destinationURL.path]
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .cacheMaintenance,
+                title: "导出着色器缓存",
+                cancellable: false
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        isBusy = false
     }
 
     func importCache(archiveURL: URL, exe: String) async {
-        isBusy = true
         lastError = nil
         let args = ["cache", "import", archiveURL.path, "--exe", exe]
         appendConsole("$ gptk-x86 " + args.joined(separator: " "))
-        let res = await runCLI(arguments: args)
-        if !res.stdout.isEmpty { appendConsole(res.stdout) }
-        if !res.stderr.isEmpty { appendConsole(res.stderr) }
+        let res = await runCLIStreaming(
+            arguments: args,
+            operation: OperationRequest(
+                kind: .cacheMaintenance,
+                title: "导入着色器缓存",
+                cancellable: false
+            )
+        )
         if res.exitCode != 0 {
             lastError = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         await refreshCache()
-        isBusy = false
     }
 
     private func splitShellArgs(_ raw: String) -> [String] {
@@ -3108,6 +3261,7 @@ final class BackendService: ObservableObject {
             proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
             proc.arguments = ["-lc", command]
             proc.environment = env
+            proc.standardInput = FileHandle.nullDevice
 
             let outPipe = Pipe()
             let errPipe = Pipe()
@@ -3157,6 +3311,7 @@ final class BackendService: ObservableObject {
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = [cliScriptPath] + args
         proc.environment = buildCLIEnvironment()
+        proc.standardInput = FileHandle.nullDevice
 
         let outPipe = Pipe()
         let errPipe = Pipe()
@@ -3183,6 +3338,7 @@ final class BackendService: ObservableObject {
             errPipe.fileHandleForReading.readabilityHandler = nil
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.flushSessionLogDecoder(itemID: itemID)
                 self.appendSessionLog(itemID: itemID, text: "\n[process exited with code \(terminated.terminationStatus)]\n")
                 if var session = self.appSessions[itemID] {
                     session.isRunning = false

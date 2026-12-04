@@ -124,20 +124,25 @@ enum GraphicsBackend: String, Codable, CaseIterable, Identifiable {
 
 struct BottleOptions: Codable, Equatable {
     var hud: Bool = false
-    var extendedHud: Bool = true
+    var extendedHud: Bool = LibraryItemDefaultOptions.standard.extendedHUD
     var metalfx: Bool = false
     var metalfxSpatial: Bool = false
     var metalfxSpatialFactor: Double = 2.0
     var msync: Bool = false
     var esync: Bool = false
-    var dxrEnabled: Bool = true
+    var dxrEnabled: Bool = LibraryItemDefaultOptions.standard.dxrRaytracing
     var gpuErrors: Bool = false
     var debugMetal: Bool = false
     var nativeVcruntime: Bool = false
     var cacheDir: String = ""
     var logDir: String = ""
 
-    init() {}
+    init() {
+        extendedHud = LibraryItemDefaultOptions.standard.extendedHUD
+        dxrEnabled = LibraryItemDefaultOptions.standard.dxrRaytracing
+        debugMetal = LibraryItemDefaultOptions.standard.mtlDebugLayer
+        gpuErrors = LibraryItemDefaultOptions.standard.amdGPUErrors
+    }
 
     enum CodingKeys: String, CodingKey {
         case hud
@@ -158,15 +163,19 @@ struct BottleOptions: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hud = try c.decodeIfPresent(Bool.self, forKey: .hud) ?? false
-        extendedHud = try c.decodeIfPresent(Bool.self, forKey: .extendedHud) ?? true
+        extendedHud = try c.decodeIfPresent(Bool.self, forKey: .extendedHud)
+            ?? LibraryItemDefaultOptions.standard.extendedHUD
         metalfx = try c.decodeIfPresent(Bool.self, forKey: .metalfx) ?? false
         metalfxSpatial = try c.decodeIfPresent(Bool.self, forKey: .metalfxSpatial) ?? false
         metalfxSpatialFactor = try c.decodeIfPresent(Double.self, forKey: .metalfxSpatialFactor) ?? 2.0
         msync = try c.decodeIfPresent(Bool.self, forKey: .msync) ?? false
         esync = try c.decodeIfPresent(Bool.self, forKey: .esync) ?? false
-        dxrEnabled = try c.decodeIfPresent(Bool.self, forKey: .dxrEnabled) ?? true
-        gpuErrors = try c.decodeIfPresent(Bool.self, forKey: .gpuErrors) ?? false
-        debugMetal = try c.decodeIfPresent(Bool.self, forKey: .debugMetal) ?? false
+        dxrEnabled = try c.decodeIfPresent(Bool.self, forKey: .dxrEnabled)
+            ?? LibraryItemDefaultOptions.standard.dxrRaytracing
+        gpuErrors = try c.decodeIfPresent(Bool.self, forKey: .gpuErrors)
+            ?? LibraryItemDefaultOptions.standard.amdGPUErrors
+        debugMetal = try c.decodeIfPresent(Bool.self, forKey: .debugMetal)
+            ?? LibraryItemDefaultOptions.standard.mtlDebugLayer
         nativeVcruntime = try c.decodeIfPresent(Bool.self, forKey: .nativeVcruntime) ?? false
         cacheDir = try c.decodeIfPresent(String.self, forKey: .cacheDir) ?? ""
         logDir = try c.decodeIfPresent(String.self, forKey: .logDir) ?? ""

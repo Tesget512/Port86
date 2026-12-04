@@ -1,4 +1,5 @@
 import AppKit
+import Port86Kit
 import SwiftUI
 
 struct DoctorView: View {
@@ -31,7 +32,6 @@ struct DoctorView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             hostAndRuntimeCard(doc)
                             hostToolsCard(doc)
-                            enginesAndLayersCard(doc)
                             ForEach(doc.hardware.gpus) { gpu in
                                 gpuCard(gpu)
                             }
@@ -88,7 +88,7 @@ struct DoctorView: View {
             VStack(alignment: .leading, spacing: 7) {
                 CompactInfoRow(
                     label: l10n.t("处理器 / 架构", "CPU / Arch"),
-                    value: "\(doc.hardware.host.cpuBrand) (\(doc.hardware.host.arch), Rosetta=\(doc.hardware.host.procTranslated == 1 ? l10n.t("是", "Yes") : l10n.t("原生 x86_64", "Native")))"
+                    value: "\(doc.hardware.host.cpuBrand) (\(doc.hardware.host.arch)) · \(hostExecutionLabel(doc.hardware.host.procTranslated))"
                 )
                 CompactInfoRow(
                     label: l10n.t("macOS 版本", "macOS"),
@@ -172,75 +172,6 @@ struct DoctorView: View {
         }
     }
 
-    private func enginesAndLayersCard(_ doc: DoctorResponse) -> some View {
-        let layers: [GraphicsLayerStatus] = doc.graphicsLayers.isEmpty ? service.graphicsLayers : doc.graphicsLayers
-        return GroupBox(l10n.t("Wine 引擎与图形转译层就绪度", "Wine Engines & Graphics Translation Layers")) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    StatusPill(
-                        label: doc.wineEngines.isEmpty ? l10n.t("缺引擎", "No Wine") : l10n.t("\(doc.wineEngines.count) 个 Wine 引擎", "\(doc.wineEngines.count) Engine(s)"),
-                        ok: !doc.wineEngines.isEmpty
-                    )
-                    Text(doc.wineEngines.isEmpty
-                         ? l10n.t("尚未检测到独立 Wine 引擎，请前往「Wine 引擎管理」下载或导入 Gcenx Wine。", "No standalone Wine engine detected. Install Gcenx Wine under Wine Engines.")
-                         : doc.wineEngines.map { "\($0.name) (v\($0.version), unixlib=\($0.hasUnixLibs ? "OK" : "NO"))" }.joined(separator: " · "))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(l10n.t("引擎管理…", "Engines…")) {
-                        service.navigateToEngines()
-                    }
-                    .controlSize(.mini)
-                }
-
-                Divider()
-
-                if layers.isEmpty {
-                    Text(l10n.t("未获取到转译层状态。", "Graphics layer status unavailable."))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(layers) { ly in
-                        HStack(spacing: 8) {
-                            StatusPill(
-                                label: ly.installed ? l10n.t("已就绪", "Ready") : l10n.t("未安装", "Not Installed"),
-                                ok: ly.installed
-                            )
-                            Text(ly.label)
-                                .font(.caption.weight(.semibold))
-                                .frame(width: 110, alignment: .leading)
-                            if let ver = ly.version, !ver.isEmpty {
-                                BadgeChip(text: ver, tint: .blue)
-                            }
-                            if let p = ly.path, !p.isEmpty {
-                                Text(p)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            } else if !ly.installed {
-                                Text(l10n.t("可在「图形转译层」一键下载安装", "Available in Graphics Layers"))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                    }
-                }
-
-                HStack {
-                    Spacer()
-                    Button(l10n.t("前往管理图形转译层…", "Manage Graphics Layers…")) {
-                        service.navigateToLayers()
-                    }
-                    .controlSize(.small)
-                }
-            }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
     private func gpuCard(_ gpu: GPUInfo) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
@@ -258,40 +189,56 @@ struct DoctorView: View {
                     )
                 }
 
-                CompactInfoRow(
-                    label: l10n.t("显存模型", "Memory Model"),
-                    value: "\(gpu.d3d12Summary.memoryModel) · \(l10n.t("工作集", "Working Set")) \(formatByteCount(gpu.recommendedMaxWorkingSetSize)) · \(l10n.t("单缓冲区上限", "Max Buffer")) \(formatByteCount(gpu.maxBufferLength))"
-                )
-                CompactInfoRow(label: l10n.t("常驻策略", "Residency Strategy"), value: gpu.d3d12Summary.residencyStrategy)
-                CompactInfoRow(label: l10n.t("DXR 光追层级", "DXR Tier"), value: gpu.d3d12Summary.dxrTier)
-                CompactInfoRow(
-                    label: "MetalFX",
-                    value: l10n.t(
-                        "空间超分 (Spatial): \(yn(gpu.metalfx.spatialScaler)) · 时序超分 (Temporal): \(yn(gpu.metalfx.temporalScaler))",
-                        "Spatial: \(yn(gpu.metalfx.spatialScaler)) · Temporal: \(yn(gpu.metalfx.temporalScaler))"
-                    )
-                )
-                CompactInfoRow(
-                    label: "MTLBinaryArchive",
-                    value: gpu.binaryArchive.supported ? l10n.t("支持", "Supported") : gpu.binaryArchive.error
-                )
-                CompactInfoRow(
-                    label: l10n.t("Metal 家族特性", "Metal Families"),
-                    value: "Mac2=\(yn(gpu.families.mac2)) Metal3=\(yn(gpu.families.metal3)) Common3=\(yn(gpu.families.common3)) Apple7=\(yn(gpu.families.apple7)) Metal4=\(yn(gpu.families.metal4))",
-                    monospaced: true
-                )
+                DisclosureGroup(
+                    l10n.t("查看技术细节与驱动约束", "Technical Details & Driver Constraints")
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        CompactInfoRow(
+                            label: l10n.t("显存模型", "Memory Model"),
+                            value: "\(gpu.d3d12Summary.memoryModel) · \(l10n.t("工作集", "Working Set")) \(formatByteCount(gpu.recommendedMaxWorkingSetSize)) · \(l10n.t("单缓冲区上限", "Max Buffer")) \(formatByteCount(gpu.maxBufferLength))"
+                        )
+                        CompactInfoRow(
+                            label: l10n.t("常驻策略", "Residency Strategy"),
+                            value: gpu.d3d12Summary.residencyStrategy
+                        )
+                        CompactInfoRow(
+                            label: l10n.t("DXR 光追层级", "DXR Tier"),
+                            value: gpu.d3d12Summary.dxrTier
+                        )
+                        CompactInfoRow(
+                            label: "MetalFX",
+                            value: l10n.t(
+                                "空间超分 (Spatial): \(yn(gpu.metalfx.spatialScaler)) · 时序超分 (Temporal): \(yn(gpu.metalfx.temporalScaler))",
+                                "Spatial: \(yn(gpu.metalfx.spatialScaler)) · Temporal: \(yn(gpu.metalfx.temporalScaler))"
+                            )
+                        )
+                        CompactInfoRow(
+                            label: "MTLBinaryArchive",
+                            value: gpu.binaryArchive.supported
+                                ? l10n.t("支持", "Supported")
+                                : gpu.binaryArchive.error
+                        )
+                        CompactInfoRow(
+                            label: l10n.t("Metal 家族特性", "Metal Families"),
+                            value: "Mac2=\(yn(gpu.families.mac2)) Metal3=\(yn(gpu.families.metal3)) Common3=\(yn(gpu.families.common3)) Apple7=\(yn(gpu.families.apple7)) Metal4=\(yn(gpu.families.metal4))",
+                            monospaced: true
+                        )
 
-                if !gpu.d3d12Summary.advisories.isEmpty {
-                    Divider()
-                    Text(l10n.t("已验证的驱动约束与适配说明：", "Verified Driver Constraints & Workarounds:"))
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                    ForEach(gpu.d3d12Summary.advisories, id: \.self) { note in
-                        Text("• \(note)")
-                            .font(.caption)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if !gpu.d3d12Summary.advisories.isEmpty {
+                            Divider()
+                            Text(l10n.t("已验证的驱动约束与适配说明：", "Verified Driver Constraints & Workarounds:"))
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            ForEach(gpu.d3d12Summary.advisories, id: \.self) { note in
+                                Text("• \(note)")
+                                    .font(.caption)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
+                    .padding(.top, 8)
                 }
+                .font(.caption)
             }
             .padding(6)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -300,5 +247,14 @@ struct DoctorView: View {
 
     private func yn(_ b: Bool) -> String {
         b ? l10n.t("是", "Yes") : l10n.t("否", "No")
+    }
+
+    private func hostExecutionLabel(_ procTranslated: Int) -> String {
+        switch HostExecutionMode(procTranslated: procTranslated) {
+        case .native:
+            return l10n.t("原生 x86_64", "Native x86_64")
+        case .translated:
+            return l10n.t("Rosetta 转译", "Rosetta translated")
+        }
     }
 }
