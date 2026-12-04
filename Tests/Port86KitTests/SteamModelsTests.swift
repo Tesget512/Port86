@@ -41,15 +41,19 @@ import Testing
             prefix: "/tmp/Port86/Prefixes/Steam",
             appid: "100",
             mode: .disableGPUCompositing,
+            language: .simplifiedChinese,
             dryRun: true
         ).arguments
         #expect(launch.contains("--dry-run"))
         #expect(launch.contains("disable-gpu-compositing"))
+        #expect(launch.contains("--language"))
+        #expect(launch.contains("schinese"))
 
         let combined = SteamCommand.launch(
             prefix: "/tmp/Port86/Prefixes/Steam",
             appid: nil,
             mode: .inProcessDisableGPU,
+            language: .english,
             dryRun: true
         ).arguments
         #expect(combined.contains("in-process-disable-gpu"))

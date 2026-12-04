@@ -346,7 +346,11 @@ struct LibraryView: View {
                         Task { _ = await service.syncSteamLibrary(into: store) }
                     }
                     Button(l10n.t("打开 Steam", "Open Steam")) {
-                        Task { _ = await service.launchManagedSteam() }
+                        Task {
+                            _ = await service.launchManagedSteam(
+                                language: l10n.language.steamLanguage
+                            )
+                        }
                     }
                 } else {
                     Button(l10n.t("安装 Steam", "Install Steam")) {
@@ -452,7 +456,11 @@ struct LibraryView: View {
             HStack(spacing: 6) {
                 Button {
                     showLiveLog = true
-                    Task { _ = await service.launchManagedSteam() }
+                    Task {
+                        _ = await service.launchManagedSteam(
+                            language: l10n.language.steamLanguage
+                        )
+                    }
                 } label: {
                     Label(l10n.t("启动", "Launch"), systemImage: "play.fill")
                 }

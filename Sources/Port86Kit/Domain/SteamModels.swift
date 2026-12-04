@@ -7,6 +7,13 @@ public enum SteamCEFMode: String, CaseIterable, Codable, Sendable {
     case singleProcess = "single-process"
 }
 
+public enum SteamLanguage: String, CaseIterable, Codable, Sendable {
+    case simplifiedChinese = "schinese"
+    case traditionalChinese = "tchinese"
+    case japanese = "japanese"
+    case english = "english"
+}
+
 public struct SteamGame: Codable, Equatable, Sendable {
     public let appid: String
     public let name: String
@@ -94,7 +101,13 @@ public struct SteamStatus: Codable, Equatable, Sendable {
 public enum SteamCommand: Equatable, Sendable {
     case install(prefix: String, installer: String? = nil)
     case patchWebHelper(prefix: String, mode: SteamCEFMode, resumeUpdates: Bool)
-    case launch(prefix: String, appid: String?, mode: SteamCEFMode, dryRun: Bool)
+    case launch(
+        prefix: String,
+        appid: String?,
+        mode: SteamCEFMode,
+        language: SteamLanguage,
+        dryRun: Bool
+    )
     case scanGames(prefix: String)
     case status(prefix: String)
 
@@ -117,11 +130,12 @@ public enum SteamCommand: Equatable, Sendable {
                 args.insert("--resume-updates", at: args.count - 1)
             }
             return args
-        case let .launch(prefix, appid, mode, dryRun):
+        case let .launch(prefix, appid, mode, language, dryRun):
             var args = [
                 "steam", "launch",
                 "--prefix", prefix,
                 "--mode", mode.rawValue,
+                "--language", language.rawValue,
                 "--json",
             ]
             if let appid {

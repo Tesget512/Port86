@@ -1,4 +1,5 @@
 import SwiftUI
+import Port86Kit
 
 enum AppLanguage: String, CaseIterable, Identifiable {
     case zhHans = "zh-Hans"
@@ -10,6 +11,13 @@ enum AppLanguage: String, CaseIterable, Identifiable {
         switch self {
         case .zhHans: return "简体中文"
         case .en: return "English"
+        }
+    }
+
+    var steamLanguage: SteamLanguage {
+        switch self {
+        case .zhHans: .simplifiedChinese
+        case .en: .english
         }
     }
 }

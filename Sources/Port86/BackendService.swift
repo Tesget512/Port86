@@ -809,7 +809,10 @@ final class BackendService: ObservableObject {
         return true
     }
 
-    func launchManagedSteam(appID: String? = nil) async -> Bool {
+    func launchManagedSteam(
+        appID: String? = nil,
+        language: SteamLanguage = .simplifiedChinese
+    ) async -> Bool {
         isSteamBusy = true
         defer { isSteamBusy = false }
         lastError = nil
@@ -818,6 +821,7 @@ final class BackendService: ObservableObject {
                 prefix: managedSteamPrefixURL.path,
                 appid: appID,
                 mode: steamMode,
+                language: language,
                 dryRun: false
             ).arguments
         )
