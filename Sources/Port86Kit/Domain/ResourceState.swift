@@ -8,6 +8,11 @@ public enum ResourceState<Value> {
         return false
     }
 
+    public var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
     public var value: Value? {
         if case let .ready(value) = self { return value }
         return nil

@@ -16,6 +16,8 @@ struct ContainersView: View {
     @State private var selectedWinver: PrefixWinverOption = .win10
     @State private var selectedDPI = 96
     @State private var selectedFontSmooth: FontSmoothMode = .rgb
+    @State private var selectedWinetricksCategory: WinetricksCategory = .cpp
+    @State private var selectedFontScriptID: String = "sc"
     @State private var selectedVerbs = ""
     @State private var dllOverrides = ""
     @State private var newDriveLetter = "D"
@@ -383,53 +385,88 @@ struct ContainersView: View {
             }
 
             GroupBox(l10n.t("运行库与组件", "Runtimes & Components")) {
-                VStack(alignment: .leading, spacing: 8) {
+                let installedSet = WinetricksCatalog.installedSet(from: prefix.winetricksApplied)
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("", selection: $selectedWinetricksCategory) {
+                        ForEach(WinetricksCategory.allCases) { category in
+                            Label(
+                                l10n.t(category.zhTitle, category.enTitle),
+                                systemImage: category.symbolName
+                            )
+                            .tag(category)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
                     LazyVGrid(
                         columns: [
-                            GridItem(.adaptive(minimum: 150), spacing: 8)
+                            GridItem(.adaptive(minimum: 185), spacing: 8)
                         ],
                         alignment: .leading,
                         spacing: 6
                     ) {
-                        ForEach(commonRuntimeVerbs, id: \.self) { verb in
-                            let installed = prefix.winetricksApplied.contains(verb)
+                        ForEach(WinetricksCatalog.items(in: selectedWinetricksCategory)) { item in
+                            let installed = installedSet.contains(item.verb.lowercased())
                             Button {
                                 Task {
                                     _ = await service.runWinetricks(
                                         prefixPath: prefix.path,
                                         wineRoot: prefix.wineRoot,
                                         preset: nil,
-                                        verbs: [verb]
+                                        verbs: [item.verb]
                                     )
                                 }
                             } label: {
-                                Label(
-                                    verb,
-                                    systemImage: installed
-                                        ? "checkmark.circle.fill"
-                                        : "circle"
-                                )
-                                .font(.caption)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: installed ? "checkmark.circle.fill" : "circle")
+                                        Text(item.title)
+                                            .font(.caption.weight(.medium))
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
+                                        Text(item.verb)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(l10n.t(item.zhSummary, item.enSummary))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             .buttonStyle(.bordered)
                             .tint(installed ? .green : .secondary)
                         }
                     }
-                    HStack {
-                        Button(l10n.t("一键修复基础运行库", "Repair Base Runtimes")) {
-                            Task {
-                                _ = await service.runWinetricks(
-                                    prefixPath: prefix.path,
-                                    wineRoot: prefix.wineRoot,
-                                    preset: "app",
-                                    verbs: []
-                                )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(l10n.t("场景一键预设", "One-Click Scene Presets"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(WinetricksCatalog.presets) { preset in
+                                    Button {
+                                        Task {
+                                            _ = await service.runWinetricks(
+                                                prefixPath: prefix.path,
+                                                wineRoot: prefix.wineRoot,
+                                                preset: preset.id,
+                                                verbs: []
+                                            )
+                                        }
+                                    } label: {
+                                        Text(l10n.t(preset.zhTitle, preset.enTitle))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .help(l10n.t(preset.zhSummary, preset.enSummary))
+                                }
                             }
                         }
-                        .buttonStyle(.borderedProminent)
-                        Spacer()
                     }
+
                     DisclosureGroup(l10n.t("手动 Winetricks verbs", "Manual Winetricks Verbs")) {
                         HStack {
                             TextField(
@@ -693,7 +730,8 @@ struct ContainersView: View {
             statusText = l10n.t("字体状态待确认", "Font status needs review")
         }
 
-        return GroupBox(l10n.t("中/日文字库", "Chinese/Japanese Fonts")) {
+        let activeScript = FontCatalog.scriptPacks.first(where: { $0.id == selectedFontScriptID }) ?? FontCatalog.scriptPacks[0]
+        return GroupBox(l10n.t("多语种字库（简中 / 繁中 / 日文 / 韩文）", "Multi-Language Fonts (SC / TC / JP / KR)")) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 9) {
                     Circle()
@@ -711,6 +749,35 @@ struct ContainersView: View {
                     }
                     Spacer()
                 }
+
+                HStack(spacing: 6) {
+                    ForEach(FontCatalog.scriptPacks) { pack in
+                        Button {
+                            selectedFontScriptID = pack.id
+                        } label: {
+                            Text(l10n.t(pack.zhTitle, pack.enTitle))
+                                .font(.caption2.weight(selectedFontScriptID == pack.id ? .semibold : .regular))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(selectedFontScriptID == pack.id ? .accentColor : .secondary)
+                    }
+                    Spacer()
+                }
+                .controlSize(.mini)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(activeScript.sampleText)
+                        .font(.callout)
+                    Text(
+                        l10n.t("映射 Windows 字体：", "Mapped Windows families: ")
+                            + activeScript.windowsFamilies.joined(separator: ", ")
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
 
                 HStack(spacing: 8) {
                     Picker("", selection: $selectedFontSmooth) {
@@ -733,8 +800,23 @@ struct ContainersView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    Button(l10n.t("导入字体文件…", "Add Font File…")) {
+                        importCustomFontFiles(for: prefix)
+                    }
                     Button(l10n.t("导入 Windows 字体…", "Import Windows Fonts…")) {
                         importWindowsFonts(for: prefix)
+                    }
+                    if activeScript.id == "kr" {
+                        Button(l10n.t("安装韩文字体包", "Install KR Pack")) {
+                            Task {
+                                _ = await service.runWinetricks(
+                                    prefixPath: prefix.path,
+                                    wineRoot: prefix.wineRoot,
+                                    preset: nil,
+                                    verbs: ["cjkfonts"]
+                                )
+                            }
+                        }
                     }
                     Button(l10n.t("恢复默认", "Reset")) {
                         Task {
@@ -934,6 +1016,27 @@ struct ContainersView: View {
                 crossoverBottle: nil,
                 directoryURL: url,
                 smooth: selectedFontSmooth.rawValue
+            )
+        }
+    }
+
+    private func importCustomFontFiles(for prefix: PrefixSummary) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.font]
+        panel.prompt = l10n.t("校验并导入", "Validate & Import")
+        panel.message = l10n.t(
+            "选择 .ttf / .otf / .ttc 字体文件（导入前自动校验字体文件头）",
+            "Select .ttf / .otf / .ttc font files (binary header validated before import)"
+        )
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        Task {
+            _ = await service.addCustomFonts(
+                prefixPath: prefix.path,
+                crossoverBottle: nil,
+                urls: panel.urls
             )
         }
     }

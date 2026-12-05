@@ -1,0 +1,82 @@
+import Foundation
+import Port86Kit
+
+// MARK: - OperationCenter Coordination Service
+
+@MainActor
+extension BackendService {
+    func cancelActivePrefixTask() {
+        for operation in operations.active {
+            cancelledOperationIDs.insert(operation.id)
+            operations.appendLog(
+                id: operation.id,
+                text: "[Port86] 已由用户取消后台任务。"
+            )
+            operations.cancel(id: operation.id)
+            cancelProcess(for: operation.id)
+        }
+        activeDownloadTask?.cancel()
+    }
+
+    func handleStreamingProgressLine(_ line: String, operationID: UUID) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if trimmed.hasPrefix("PORT86_PROGRESS:") {
+            let payload = String(trimmed.dropFirst("PORT86_PROGRESS:".count))
+            let parts = payload.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2 {
+                let nums = parts[0].split(separator: "/")
+                if nums.count == 2, let cur = Double(nums[0]), let tot = Double(nums[1]), tot > 0 {
+                    operations.update(
+                        id: operationID,
+                        progress: min(1.0, max(0.0, cur / tot))
+                    )
+                }
+                let msg = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !msg.isEmpty {
+                    operations.update(
+                        id: operationID,
+                        phase: msg,
+                        detail: msg
+                    )
+                }
+            }
+        } else {
+            if LogNoiseFilter.isActionableDiagnostic(line: trimmed) {
+                operations.update(
+                    id: operationID,
+                    detail: String(trimmed.prefix(240))
+                )
+            }
+        }
+    }
+
+
+    func cancelOperation(_ id: UUID) {
+        cancelledOperationIDs.insert(id)
+        operations.cancel(id: id)
+        cancelProcess(for: id)
+        if activeDownloadOperationID == id {
+            activeDownloadTask?.cancel()
+        }
+    }
+
+    func cancelProcess(for operationID: UUID) {
+        guard let process = operationProcesses[operationID], process.isRunning else {
+            return
+        }
+        let pid = process.processIdentifier
+        if pid > 0 {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let killer = Process()
+                killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                killer.arguments = ["-TERM", "-P", "\(pid)"]
+                killer.standardInput = FileHandle.nullDevice
+                try? killer.run()
+                killer.waitUntilExit()
+            }
+        }
+        process.terminate()
+    }
+
+}
