@@ -22,7 +22,7 @@ struct CreatePrefixSheet: View {
 
             Picker(l10n.t("Wine 引擎", "Wine Engine"), selection: $wineRoot) {
                 ForEach(service.detectedWineEngines) { engine in
-                    Text("\(engine.name) (v\(engine.version))").tag(engine.wineRoot)
+                    Text(engine.pickerLabel(l10n)).tag(engine.wineRoot)
                 }
             }
 
@@ -110,7 +110,7 @@ struct CreatePrefixSheet: View {
         .frame(width: 520)
         .onAppear {
             if wineRoot.isEmpty {
-                wineRoot = service.detectedWineEngines.first?.wineRoot ?? ""
+                wineRoot = service.preferredWineRoot
             }
         }
     }

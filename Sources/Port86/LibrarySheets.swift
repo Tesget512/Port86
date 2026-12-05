@@ -193,7 +193,7 @@ struct InstallExecutableSheet: View {
                 selectedBottle = service.bottlesResponse?.bottles.first?.bottle ?? ""
             }
             if wineRoot.isEmpty {
-                wineRoot = service.detectedWineEngines.first?.wineRoot ?? ""
+                wineRoot = service.preferredWineRoot
             }
             if let firstPrefix = service.prefixes.first {
                 selectedPrefixPath = firstPrefix.path
@@ -303,7 +303,7 @@ struct InstallExecutableSheet: View {
                 } else {
                     Picker(l10n.t("Wine 引擎：", "Wine Engine:"), selection: $wineRoot) {
                         ForEach(service.detectedWineEngines) { eng in
-                            Text("\(eng.name) (v\(eng.version))").tag(eng.wineRoot)
+                            Text(eng.pickerLabel(l10n)).tag(eng.wineRoot)
                         }
                     }
 
@@ -887,7 +887,7 @@ struct ImportFolderSheet: View {
                             } else {
                                 Picker(l10n.t("Wine 引擎：", "Wine Engine:"), selection: $wineRoot) {
                                     ForEach(service.detectedWineEngines) { eng in
-                                        Text("\(eng.name) (v\(eng.version))").tag(eng.wineRoot)
+                                        Text(eng.pickerLabel(l10n)).tag(eng.wineRoot)
                                     }
                                 }
                                 Toggle(l10n.t("新建独立容器：自动配置开源中/日文 TrueType 字库（霞鹜新晰黑）+ 平滑", "Create New Prefix: Open-Source Chinese/Japanese TrueType Fonts (LXGW Neo XiHei Plus) + Smoothing"), isOn: $createNewPrefix)
@@ -1029,7 +1029,7 @@ struct ImportFolderSheet: View {
                 appTitle = initialFolder.lastPathComponent
             }
             if selectedBottle.isEmpty { selectedBottle = service.bottlesResponse?.bottles.first?.bottle ?? "" }
-            if wineRoot.isEmpty { wineRoot = service.detectedWineEngines.first?.wineRoot ?? "" }
+            if wineRoot.isEmpty { wineRoot = service.preferredWineRoot }
             if let firstPrefix = service.prefixes.first {
                 selectedPrefixPath = firstPrefix.path
                 createNewPrefix = false
@@ -1263,7 +1263,7 @@ struct EditLibraryItemSheet: View {
                                 }
                             } else {
                                 Picker(l10n.t("Wine 引擎：", "Engine:"), selection: $draft.wineRoot) {
-                                    ForEach(service.detectedWineEngines) { e in Text("\(e.name) (v\(e.version))").tag(e.wineRoot) }
+                                    ForEach(service.detectedWineEngines) { e in Text(e.pickerLabel(l10n)).tag(e.wineRoot) }
                                 }
                                 Picker(l10n.t("Wine 容器：", "Prefix:"), selection: $draft.winePrefix) {
                                     ForEach(service.prefixes) { p in Text(p.name).tag(p.path) }
@@ -1728,7 +1728,7 @@ struct BatchScanSheet: View {
                         ForEach(service.prefixes) { p in Text(p.name).tag(p.path) }
                     }
                     Picker(l10n.t("引擎：", "Engine:"), selection: $wineRoot) {
-                        ForEach(service.detectedWineEngines) { e in Text(e.name).tag(e.wineRoot) }
+                        ForEach(service.detectedWineEngines) { e in Text(e.pickerLabel(l10n)).tag(e.wineRoot) }
                     }
                 }
 
@@ -1805,7 +1805,7 @@ struct BatchScanSheet: View {
         .frame(width: 640, height: 520)
         .onAppear {
             if selectedPrefixPath.isEmpty { selectedPrefixPath = service.prefixes.first?.path ?? "" }
-            if wineRoot.isEmpty { wineRoot = service.detectedWineEngines.first?.wineRoot ?? "" }
+            if wineRoot.isEmpty { wineRoot = service.preferredWineRoot }
         }
     }
 

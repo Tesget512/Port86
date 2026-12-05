@@ -243,8 +243,48 @@ struct WineEngineInfo: Codable, Identifiable, Equatable {
     let hasWineserver: Bool
     let hasUnixLibs: Bool
     let source: String
+    let flavor: String
+    let recommended: Bool
+    let isDefault: Bool
+    let frameworksDir: String?
+    let license: String?
+    let sha256: String?
+    let engineId: String?
 
     var id: String { wineRoot }
+
+    var engineFlavor: WineEngineFlavor {
+        WineEngineCatalog.classifyFlavor(
+            explicit: flavor,
+            name: name,
+            wineRoot: wineRoot,
+            appPath: appPath
+        )
+    }
+
+    @MainActor
+    func flavorBadge(_ l10n: L10n) -> String {
+        switch engineFlavor {
+        case .winecx:
+            return l10n.t("WineCX · 推荐", "WineCX · Recommended")
+        case .gcenx:
+            return l10n.t("Gcenx · 上游", "Gcenx · Upstream")
+        case .custom:
+            return l10n.t("自定义 Wine", "Custom Wine")
+        }
+    }
+
+    @MainActor
+    func pickerLabel(_ l10n: L10n) -> String {
+        let tag: String
+        switch engineFlavor {
+        case .winecx: tag = l10n.t("WineCX 推荐", "WineCX Recommended")
+        case .gcenx: tag = "Gcenx"
+        case .custom: tag = l10n.t("自定义", "Custom")
+        }
+        let defaultMark = isDefault ? l10n.t(" · 默认", " · Default") : ""
+        return "\(name) (v\(version) · \(tag)\(defaultMark))"
+    }
 
     enum CodingKeys: String, CodingKey {
         case name
@@ -255,6 +295,39 @@ struct WineEngineInfo: Codable, Identifiable, Equatable {
         case hasWineserver = "has_wineserver"
         case hasUnixLibs = "has_unix_libs"
         case source
+        case flavor
+        case recommended
+        case isDefault = "is_default"
+        case frameworksDir = "frameworks_dir"
+        case license
+        case sha256
+        case engineId = "engine_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        appPath = try c.decodeIfPresent(String.self, forKey: .appPath)
+        wineRoot = try c.decode(String.self, forKey: .wineRoot)
+        runner = try c.decode(String.self, forKey: .runner)
+        version = try c.decode(String.self, forKey: .version)
+        hasWineserver = try c.decodeIfPresent(Bool.self, forKey: .hasWineserver) ?? false
+        hasUnixLibs = try c.decodeIfPresent(Bool.self, forKey: .hasUnixLibs) ?? false
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "unknown"
+        let rawFlavor = try c.decodeIfPresent(String.self, forKey: .flavor)
+        let inferred = WineEngineCatalog.classifyFlavor(
+            explicit: rawFlavor,
+            name: name,
+            wineRoot: wineRoot,
+            appPath: appPath
+        )
+        flavor = inferred.rawValue
+        recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? (inferred == .winecx)
+        isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        frameworksDir = try c.decodeIfPresent(String.self, forKey: .frameworksDir)
+        license = try c.decodeIfPresent(String.self, forKey: .license)
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        engineId = try c.decodeIfPresent(String.self, forKey: .engineId)
     }
 }
 

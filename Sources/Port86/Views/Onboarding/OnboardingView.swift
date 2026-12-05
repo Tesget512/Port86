@@ -58,27 +58,41 @@ struct OnboardingView: View {
             setupPanel(
                 title: l10n.t("第 1 步：准备 Wine 引擎", "Step 1: Prepare a Wine Engine"),
                 detail: l10n.t(
-                    "导入本机已有 Gcenx Wine，或下载推荐的 Wine Staging 引擎。",
-                    "Import an existing Gcenx Wine build or download the recommended Wine Staging engine."
+                    "推荐一键下载开源 WineCX 26.3（CrossOver-FOSS LGPL，原生支持 Steam 跨进程渲染与 Denuvo 正版游戏，内置 SHA-256 校验），或导入本机已有 Wine / Gcenx 引擎。",
+                    "Download the recommended open-source WineCX 26.3 (CrossOver-FOSS LGPL with SHA-256 verification, native Steam & Denuvo support) or import an existing local Wine / Gcenx build."
                 )
             ) {
-                HStack(spacing: 10) {
-                    Button {
-                        importWineEngine()
-                    } label: {
-                        Label(l10n.t("导入本地 Wine", "Import Local Wine"), systemImage: "folder.badge.plus")
-                    }
-                    .buttonStyle(.borderedProminent)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { _ = await service.downloadRecommendedWineEngine() }
+                        } label: {
+                            Label(
+                                l10n.t("下载开源 WineCX（推荐）", "Download WineCX (Recommended)"),
+                                systemImage: "arrow.down.circle.fill"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
 
-                    Button {
-                        Task { _ = await service.downloadRecommendedWineEngine() }
-                    } label: {
-                        Label(l10n.t("下载推荐引擎", "Download Recommended Engine"), systemImage: "arrow.down.circle")
+                        Button {
+                            importWineEngine()
+                        } label: {
+                            Label(l10n.t("导入本地 Wine", "Import Local Wine"), systemImage: "folder.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(service.isDownloadingEngine || service.isBusy)
+
+                    if service.isDownloadingEngine {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(service.downloadStatusText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ProgressView(value: service.downloadProgress, total: 1)
+                        }
+                    }
                 }
-                .controlSize(.large)
-                .disabled(service.isDownloadingEngine || service.isBusy)
             }
 
         case .needsContainer:

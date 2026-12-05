@@ -1,5 +1,6 @@
 import AppKit
 import CFNetwork
+import CryptoKit
 import Darwin
 import Foundation
 import Port86Kit
@@ -209,6 +210,7 @@ final class BackendService: ObservableObject {
     @Published var pendingIncomingURLs: [URL] = []
     @Published var requestedContainerID: ContainerID?
     @Published var lastClonePerformance: ClonePerformance?
+    @Published var defaultWineEngineRoot: String?
 
     let operations = OperationCenter()
 
@@ -258,6 +260,34 @@ final class BackendService: ObservableObject {
             return engines
         }
         return doctorResponse?.wineEngines ?? []
+    }
+
+    var curatedWineCXReleases: [CuratedWineEngineRelease] {
+        WineEngineCatalog.curatedWineCX
+    }
+
+    var preferredWineEngine: WineEngineInfo? {
+        let engines = detectedWineEngines
+        guard !engines.isEmpty else { return nil }
+        let tuples = engines.map { (wineRoot: $0.wineRoot, flavor: $0.engineFlavor, isDefault: $0.isDefault) }
+        if let chosen = WineEngineCatalog.selectPreferredWineRoot(
+            engines: tuples,
+            savedDefault: defaultWineEngineRoot
+        ), let match = engines.first(where: { $0.wineRoot == chosen }) {
+            return match
+        }
+        return engines.first
+    }
+
+    var preferredWineRoot: String {
+        preferredWineEngine?.wineRoot ?? ""
+    }
+
+    func isInstalledWineCX(_ release: CuratedWineEngineRelease) -> Bool {
+        detectedWineEngines.contains { engine in
+            engine.engineId == release.id
+                || (engine.engineFlavor == .winecx && engine.wineRoot.contains("/\(release.id)/"))
+        }
     }
 
     var coreResourceLoading: Bool {
@@ -321,7 +351,7 @@ final class BackendService: ObservableObject {
             arguments: "",
             iconPath: "",
             runnerMode: .customWine,
-            wineRoot: detectedWineEngines.first?.wineRoot ?? "",
+            wineRoot: preferredWineRoot,
             winePrefix: managedSteamPrefixURL.path,
             graphicsBackend: .d3dmetal,
             customEnv: [
@@ -1133,7 +1163,7 @@ final class BackendService: ObservableObject {
         let steamExe = URL(fileURLWithPath: steamRoot)
             .appendingPathComponent("steam.exe")
             .path
-        let wineRoot = detectedWineEngines.first?.wineRoot ?? ""
+        let wineRoot = preferredWineRoot
         let existing = Set(
             store.items.flatMap {
                 [$0.resolvedProductID, $0.customEnv["PORT86_STEAM_APPID"].map(ProductID.steamGame) ?? ""]
@@ -1305,7 +1335,7 @@ final class BackendService: ObservableObject {
             return nil
         }
         guard !wineRoot.isEmpty || !detectedWineEngines.isEmpty else {
-            lastError = "No standalone Wine engine installed. Download or import Gcenx Wine first."
+            lastError = "No standalone Wine engine installed. Download open-source WineCX or import a Wine engine first."
             return nil
         }
 
@@ -1977,7 +2007,7 @@ final class BackendService: ObservableObject {
                 resolvedPrefix = prefixPath
                 resolvedWineRoot = wineRoot
                     ?? prefixes.first(where: { $0.path == prefixPath })?.wineRoot
-                    ?? detectedWineEngines.first?.wineRoot
+                    ?? preferredWineEngine?.wineRoot
                     ?? ""
                 resolvedBottle = nil
             } else {
@@ -2356,24 +2386,289 @@ final class BackendService: ObservableObject {
 
     @discardableResult
     func downloadRecommendedWineEngine() async -> Bool {
-        await fetchGcenxReleases()
-        for release in gcenxReleases where !release.prerelease {
-            if let asset = release.assets.first(where: {
-                let name = $0.name.lowercased()
-                return name.contains("staging") && (name.hasSuffix(".tar.xz") || name.hasSuffix(".tar.gz"))
-            }) ?? release.assets.first {
-                return await downloadAndInstallGcenxAsset(asset, tagName: release.tagName)
+        await downloadAndInstallWineCX(WineEngineCatalog.recommendedWineCX, setAsDefault: true)
+    }
+
+    @discardableResult
+    func setDefaultWineEngine(_ engine: WineEngineInfo) async -> Bool {
+        lastError = nil
+        let res = await runCLI(arguments: ["engines", "set-default", engine.wineRoot, "--json"])
+        if res.exitCode != 0 {
+            lastError = "Failed to set default engine: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
+            return false
+        }
+        defaultWineEngineRoot = engine.wineRoot
+        appendConsole("[engine] default Wine engine set to \(engine.name) (\(engine.wineRoot))")
+        await refreshBottles()
+        await refreshDoctor()
+        return true
+    }
+
+    private func sha256Hex(of fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 1_048_576) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func downloadArchiveWithFallback(
+        url: URL,
+        to destURL: URL,
+        expectedHint: Int64,
+        preferredProxy: (url: String, host: String, port: Int)?,
+        progressBase: Double,
+        progressSpan: Double,
+        label: String,
+        operationID: UUID
+    ) async throws {
+        let progressHandler: @Sendable (Int64, Int64) -> Void = { [weak self] written, total in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.downloadedBytes = written
+                self.expectedBytes = total
+                let localFraction = total > 0 ? min(1.0, max(0.0, Double(written) / Double(total))) : 0.0
+                let combined = min(1.0, max(0.0, progressBase + localFraction * progressSpan))
+                self.downloadProgress = combined
+                let pct = Int(combined * 100.0)
+                let wStr = formatByteCount(UInt64(max(0, written)))
+                let tStr = total > 0 ? formatByteCount(UInt64(total)) : "?"
+                self.downloadStatusText = "\(label) · \(pct)% · \(wStr) / \(tStr)"
+                self.operations.update(
+                    id: operationID,
+                    phase: "下载",
+                    detail: self.downloadStatusText,
+                    progress: combined
+                )
             }
         }
-        lastError = "未找到可安装的 Gcenx Wine 发布包。"
-        return false
+        do {
+            try await downloadFileWithProgress(
+                url: url,
+                to: destURL,
+                expectedHint: expectedHint,
+                proxy: preferredProxy.map { ($0.host, $0.port) },
+                onProgress: progressHandler
+            )
+        } catch {
+            if preferredProxy != nil {
+                downloadStatusText = "\(label) · 代理失败，尝试直连…"
+                try await downloadFileWithProgress(
+                    url: url,
+                    to: destURL,
+                    expectedHint: expectedHint,
+                    proxy: nil,
+                    onProgress: progressHandler
+                )
+            } else {
+                throw error
+            }
+        }
+    }
+
+    @discardableResult
+    func downloadAndInstallWineCX(
+        _ release: CuratedWineEngineRelease = WineEngineCatalog.recommendedWineCX,
+        setAsDefault: Bool = true
+    ) async -> Bool {
+        guard let engineURL = URL(string: release.archiveUrl) else {
+            lastError = "Invalid WineCX archive URL."
+            return false
+        }
+
+        isDownloadingEngine = true
+        lastError = nil
+        let operationID = operations.start(
+            kind: .engineInstall,
+            title: "安装 \(release.name)",
+            phase: "下载",
+            detail: release.id,
+            cancellable: true
+        )
+        activeDownloadOperationID = operationID
+        downloadPhase = "downloading"
+        downloadProgress = 0.0
+        downloadedBytes = 0
+        expectedBytes = Int64(release.totalDownloadSize)
+        downloadStatusText = "准备下载 \(release.name)…"
+        let preferredProxy = resolvePreferredProxy()
+        appendConsole("[engine] installing open-source WineCX \(release.id) (proxy: \(preferredProxy?.url ?? "direct"))")
+
+        let fm = FileManager.default
+        let tmpEngine = fm.temporaryDirectory.appendingPathComponent("port86-\(UUID().uuidString)-\(release.id).tar.gz")
+        let tmpFrameworks = fm.temporaryDirectory.appendingPathComponent("port86-\(UUID().uuidString)-\(release.id)-frameworks.tar.xz")
+        let stagingDir = defaultEnginesRoot.appendingPathComponent(".staging-\(release.id)-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? fm.removeItem(at: tmpEngine)
+            try? fm.removeItem(at: tmpFrameworks)
+            try? fm.removeItem(at: stagingDir)
+        }
+
+        func failInstall(_ message: String) -> Bool {
+            lastError = message
+            operations.fail(id: operationID, error: message)
+            activeDownloadOperationID = nil
+            isDownloadingEngine = false
+            downloadPhase = ""
+            downloadStatusText = ""
+            return false
+        }
+
+        let hasFrameworks = release.frameworksUrl != nil && release.frameworksSha256 != nil
+        do {
+            try await downloadArchiveWithFallback(
+                url: engineURL,
+                to: tmpEngine,
+                expectedHint: Int64(release.archiveSize),
+                preferredProxy: preferredProxy,
+                progressBase: 0.0,
+                progressSpan: hasFrameworks ? 0.68 : 0.85,
+                label: release.name,
+                operationID: operationID
+            )
+        } catch {
+            return failInstall("WineCX 下载失败：\(error.localizedDescription)")
+        }
+
+        downloadPhase = "verifying"
+        downloadStatusText = "正在校验 WineCX SHA-256…"
+        operations.update(id: operationID, phase: "校验 SHA-256", detail: release.id, progress: hasFrameworks ? 0.70 : 0.88)
+        let engineSha: String
+        do {
+            engineSha = try sha256Hex(of: tmpEngine)
+        } catch {
+            return failInstall("无法计算 WineCX SHA-256：\(error.localizedDescription)")
+        }
+        guard engineSha.lowercased() == release.archiveSha256.lowercased() else {
+            return failInstall("WineCX SHA-256 校验失败（期望 \(release.archiveSha256.prefix(16))…，实际 \(engineSha.prefix(16))…）")
+        }
+
+        var verifiedFrameworksSha: String? = nil
+        if hasFrameworks,
+           let fwUrlString = release.frameworksUrl,
+           let fwURL = URL(string: fwUrlString),
+           let expectedFwSha = release.frameworksSha256 {
+            downloadPhase = "downloading"
+            do {
+                try await downloadArchiveWithFallback(
+                    url: fwURL,
+                    to: tmpFrameworks,
+                    expectedHint: Int64(release.frameworksSize),
+                    preferredProxy: preferredProxy,
+                    progressBase: 0.70,
+                    progressSpan: 0.18,
+                    label: "WineCX 运行库 Frameworks",
+                    operationID: operationID
+                )
+            } catch {
+                return failInstall("WineCX Frameworks 下载失败：\(error.localizedDescription)")
+            }
+            downloadPhase = "verifying"
+            downloadStatusText = "正在校验 Frameworks SHA-256…"
+            operations.update(id: operationID, phase: "校验 SHA-256", detail: "Frameworks", progress: 0.90)
+            do {
+                let gotFwSha = try sha256Hex(of: tmpFrameworks)
+                guard gotFwSha.lowercased() == expectedFwSha.lowercased() else {
+                    return failInstall("Frameworks SHA-256 校验失败（期望 \(expectedFwSha.prefix(16))…，实际 \(gotFwSha.prefix(16))…）")
+                }
+                verifiedFrameworksSha = gotFwSha
+            } catch {
+                return failInstall("无法计算 Frameworks SHA-256：\(error.localizedDescription)")
+            }
+        }
+
+        downloadPhase = "extracting"
+        downloadProgress = 0.92
+        downloadStatusText = "正在解压安装 \(release.name)…"
+        operations.update(id: operationID, phase: "解压与部署", detail: release.name, progress: 0.93)
+        do {
+            try fm.createDirectory(at: defaultEnginesRoot, withIntermediateDirectories: true)
+            try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        } catch {
+            return failInstall("无法创建引擎目录：\(error.localizedDescription)")
+        }
+
+        let tarRes = await runExecutableDirect(path: "/usr/bin/tar", arguments: ["-xf", tmpEngine.path, "-C", stagingDir.path])
+        guard tarRes.exitCode == 0 else {
+            return failInstall("WineCX 解压失败：\(tarRes.stderr)")
+        }
+
+        let engineRootStage = stagingDir.appendingPathComponent("engine", isDirectory: true)
+        guard containsValidWineBinary(in: engineRootStage) else {
+            return failInstall("解压后的 WineCX 缺少有效 engine/bin/wine 可执行文件。")
+        }
+
+        if verifiedFrameworksSha != nil {
+            let fwDest = stagingDir.appendingPathComponent("frameworks", isDirectory: true)
+            try? fm.createDirectory(at: fwDest, withIntermediateDirectories: true)
+            var fwArgs = ["-xf", tmpFrameworks.path, "-C", fwDest.path]
+            if release.frameworksStripComponents > 0 {
+                fwArgs.append("--strip-components=\(release.frameworksStripComponents)")
+            }
+            if let subpath = release.frameworksSubpath, !subpath.isEmpty {
+                fwArgs.append(subpath)
+            }
+            let fwTarRes = await runExecutableDirect(path: "/usr/bin/tar", arguments: fwArgs)
+            guard fwTarRes.exitCode == 0 else {
+                return failInstall("Frameworks 解压失败：\(fwTarRes.stderr)")
+            }
+        }
+
+        let meta: [String: Any] = [
+            "flavor": "winecx",
+            "id": release.id,
+            "display_name": release.name,
+            "version": release.version,
+            "tag": release.tagName,
+            "license": release.license,
+            "source_url": release.archiveUrl,
+            "sha256": engineSha,
+            "frameworks_url": verifiedFrameworksSha != nil ? (release.frameworksUrl ?? "") : "",
+            "frameworks_sha256": verifiedFrameworksSha ?? "",
+            "wine_subdir": "engine",
+            "frameworks_subdir": verifiedFrameworksSha != nil ? "frameworks" : "",
+            "installed_at": Int(Date().timeIntervalSince1970),
+        ]
+        if let metaData = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
+            try? metaData.write(to: stagingDir.appendingPathComponent("port86-engine.json"), options: .atomic)
+        }
+        await stripQuarantineAttribute(at: stagingDir)
+
+        let destDir = defaultEnginesRoot.appendingPathComponent(release.id, isDirectory: true)
+        do {
+            if fm.fileExists(atPath: destDir.path) {
+                try fm.removeItem(at: destDir)
+            }
+            try fm.moveItem(at: stagingDir, to: destDir)
+        } catch {
+            return failInstall("部署 WineCX 到 Engines 目录失败：\(error.localizedDescription)")
+        }
+
+        let installedWineRoot = destDir.appendingPathComponent("engine", isDirectory: true).path
+        if setAsDefault || defaultWineEngineRoot == nil {
+            _ = await runCLI(arguments: ["engines", "set-default", installedWineRoot, "--json"])
+            defaultWineEngineRoot = installedWineRoot
+        }
+
+        isDownloadingEngine = false
+        activeDownloadOperationID = nil
+        downloadPhase = ""
+        downloadStatusText = ""
+        operations.complete(id: operationID)
+        await refreshBottles()
+        await refreshDoctor()
+        return true
     }
 
     @discardableResult
     func prepareDefaultContainer() async -> PrefixSummary? {
         await createPrefix(
             name: "DefaultApps",
-            wineRoot: detectedWineEngines.first?.wineRoot ?? "",
+            wineRoot: preferredWineRoot,
             cjkFonts: true,
             dpi: 96,
             preset: "app",
@@ -2543,6 +2838,8 @@ final class BackendService: ObservableObject {
         let names = ["wine", "wine64", "wineloader"]
         let directBins = [
             root.appendingPathComponent("bin"),
+            root.appendingPathComponent("engine/bin"),
+            root.appendingPathComponent("wswine.bundle/bin"),
             root.appendingPathComponent("Contents/Resources/wine/bin"),
             root.appendingPathComponent("Contents/SharedSupport/wine/bin"),
         ]
